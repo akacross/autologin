@@ -1,58 +1,203 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.2")
+script_version("0.2.2")
 script_url("http://akacross.net/")
-imgui, vkeys, ec, ev = require 'imgui', require 'vkeys', require 'encoding', require 'lib.samp.events'
-path = getWorkingDirectory() .. '\\config\\' cfg = path .. 'autologin.ini' base = path .. 'account.base'
-bMainWindow, tSetData, tAccData, iShowListId, iSelectItem, iSessTime, bEditAcc, sInput = imgui.ImBool(false), {}, {}, 0, -1, 0, false, {imgui.ImBuffer(128),imgui.ImBuffer(128)}
-tDialogData, tDialogInfo, glyph_ranges, bigFont = {check = false,id = -1,title = ''}, {}, nil, nil
-ec.default = 'CP1251' u8 = ec.UTF8
+
+require "moonloader"
+local ffi = require 'ffi'
+local imgui = require 'mimgui'
+local encoding = require 'encoding'
+local sampev = require 'lib.samp.events'
+
+encoding.default = 'CP1251'
+local u8 = encoding.UTF8
+
+local path = getWorkingDirectory() .. '\\config\\' 
+local cfg = path .. 'autologin.json' 
+local base = path .. 'account.base'
+
+local new, str, sizeof, copy = imgui.new, ffi.string, ffi.sizeof, ffi.copy
+local ped, h = playerPed, playerHandle
+
+local tSetData = {hidepass = false, delay = 500}
+local tAccData = {}
+
+local window = new.bool(false)
+
+local pageId = 0
+local selectAcc = -1
+local sessionTime = 0
+
+local editAcc = false
+local editData = {
+	nick = new.char[128](),
+	server = new.char[128]()
+}
+
+local dialogData = {check = false, id = -1, title = ''}
+local dialogResponses = {}
 
 function main()
 	if not isSampLoaded() or not isSampfuncsLoaded() then return end
+
 	if not doesDirectoryExist(path) then createDirectory(path) end
 	if doesFileExist(cfg) then loadIni(false) else blankIni(false) end
 	if doesFileExist(base) then loadIni(true) else blankIni(true) end
+
 	repeat wait(0) until isSampAvailable()
-	sampRegisterChatCommand("accman", function() bMainWindow.v = not bMainWindow.v end)
-	sampfuncsLog("(Autologin: /accman)")
-	if getAcc() > -1 then iSessTime = os.time() end
-	while true do wait(0) imgui.Process = bMainWindow.v end
+
+	sampRegisterChatCommand("accman", function()
+		window[0] = not window[0] 
+	end)
+
+	if getAcc() > -1 then 
+		sessionTime = os.time() 
+	end
+
+	wait(-1)
 end
 
---[[function imgui.BeforeDrawFrame()
-    if not fontChanged then
-        fontChanged = true
-        glyph_ranges = imgui.GetIO().Fonts:GetGlyphRangesCyrillic()
-        imgui.GetIO().Fonts:Clear()
-        imgui.GetIO().Fonts:AddFontFromFileTTF(getFolderPath(0x14) .. '\\arialbd.ttf', 14, nil, glyph_ranges)
-		bigFont = imgui.GetIO().Fonts:AddFontFromFileTTF(getFolderPath(0x14) .. '\\arialbd.ttf', 18, nil, glyph_ranges)
-		imgui.RebuildFonts()
-    end
-end]]
+function getNick()
+	local result, id = sampGetPlayerIdByCharHandle(ped)
+	if not result then 
+		return -1
+	end
+	return sampGetPlayerNickname(id)
+end
 
-function imgui.OnDrawFrame()
-	local iScreenWidth, iScreenHeight = getScreenResolution()
-	imgui.SetNextWindowPos(imgui.ImVec2(iScreenWidth / 2, iScreenHeight / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+function findAcc(nick, ip)
+	for k, v in pairs(tAccData) do
+		if nick == v[1] and ip == v[2] then
+			return k
+		end
+	end
+	return -1
+end
+
+function getAcc()
+	local ip, port = sampGetCurrentServerAddress()
+	return findAcc(getNick(), ip .. ":" .. port)
+end
+
+function findDialog(id, dialog)
+	for k, v in pairs(tAccData[id][5]) do
+		if v.id == dialog then
+			return k
+		end
+	end
+	return -1
+end
+
+function hidePass(password)
+	return tSetData.hidepass and string.gsub(password, ".", "*") or password
+end
+
+function updateAcc()
+	local acc = getAcc()
+	if acc > -1 then
+		tAccData[acc][3] = os.date("%d.%m.%Y %H:%M:%S")
+		if sessionTime > 0 then
+			tAccData[acc][4] = tAccData[acc][4] + (os.time() - sessionTime)
+			sessionTime = os.time()
+		end
+	end
+end
+
+function onScriptTerminate(scr, quitGame)
+	if scr == script.this then
+		updateAcc()
+		saveIni(true)
+	end
+end
+
+function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
+	if style == 1 or style == 3 and dialogid ~= 5 then -- 5 is change password dialog
+		local acc = getAcc()
+		local bool = false
+		if acc > -1 then
+			local dialog = findDialog(acc, dialogid)
+			if dialog > -1 then
+				lua_thread.create(function() -- Zhao made me add a delay ages ago because you can login way too fast
+					wait(tSetData.delay)
+					sampSendDialogResponse(dialogid, 1, 0, tostring(tAccData[acc][5][dialog].text))
+				end)
+				return false
+			else
+				bool = true
+			end
+		else
+			bool = true
+		end
+		if bool then
+			dialogData.check = true
+			dialogData.id = dialogid
+			dialogData.title = title
+		end
+	else
+		dialogData.check = false
+		dialogData.id = -1
+		dialogData.title = ""
+	end
+end
+
+function sampev.onSendDialogResponse(dialogid, button, list, text)
+	if dialogData.check and dialogData.id == dialogid and button == 1 then
+		local ip, port = sampGetCurrentServerAddress()
+		table.insert(dialogResponses, {
+			id = dialogid,
+			title = dialogData.title,
+			text = text,
+			time = os.date("%H:%M:%S"),
+			ip = ip .. ":" .. port,
+			nick = getNick()
+		})
+		dialogData.check = false
+		dialogData.id = -1
+		dialogData.title = ""
+	end
+end
+
+function onWindowMessage(msg, wparam, lparam)
+	if msg == 0x100 or msg == 0x101 then
+		if (wparam == VK_ESCAPE and window[0]) and not isPauseMenuActive() then
+			consumeWindowMessage(true, false)
+			if msg == 0x101 then
+				window[0] = false
+			end
+		end
+	end
+end
+
+imgui.OnInitialize(function()
+    imgui.GetIO().IniFilename = nil
+end)
+
+imgui.OnFrame(function() return window[0] end,
+function(self)
+	local io = imgui.GetIO()
+	local center = imgui.ImVec2(io.DisplaySize.x / 2, io.DisplaySize.y / 2)
+	imgui.SetNextWindowPos(center, imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+
 	imgui.SetNextWindowSize(imgui.ImVec2(700, 500), imgui.Cond.FirstUseEver)
-	imgui.Begin(u8("Autologin"), bMainWindow, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.MenuBar)
+
+	imgui.Begin(u8("Autologin"), window, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.MenuBar)
 	if imgui.BeginMenuBar() then
-		if imgui.MenuItem(u8"Accounts") then
-			iShowListId = 0
-			iSelectItem = -1
+		if imgui.MenuItemBool("Accounts") then
+			pageId = 0
+			selectAcc = -1
 		end
-		if imgui.MenuItem(u8"Save") then
-			iShowListId = 1
-			iSelectItem = -1
+		if imgui.MenuItemBool("Save") then
+			pageId = 1
+			selectAcc = -1
 		end
-		if imgui.MenuItem(u8"Settings") then
-			iShowListId = 2
-			iSelectItem = -1
+		if imgui.MenuItemBool("Settings") then
+			pageId = 2
+			selectAcc = -1
 		end
 		imgui.EndMenuBar()
 	end
 	local count = 0
-	if iShowListId == 0 then
+	if pageId == 0 then
 		local acc = getAcc()
 		imgui.Columns(4, _, false)
 		imgui.SetColumnWidth(-1, 180); imgui.Text(u8"Nickname"); imgui.NextColumn()
@@ -62,12 +207,13 @@ function imgui.OnDrawFrame()
 		for k, v in pairs(tAccData) do
 			local push = false
 			count = count + 1
-			if acc > -1 and acc == k and k ~= iSelectItem then
-				imgui.PushStyleColor(imgui.Col.Header, imgui.ImColor(30, 101, 73, 50):GetVec4())
+			if acc > -1 and acc == k and k ~= selectAcc then
+				imgui.PushStyleColor(imgui.Col.Header, imgui.ImVec4(30 / 255, 101 / 255, 73 / 255, 50 / 255))
 				push = true
 			end
-			if imgui.Selectable(tostring(v[1]) .. "##" .. k, k == iSelectItem or push, imgui.SelectableFlags.SpanAllColumns) then
-				iSelectItem = k
+			if imgui.Selectable(tostring(v[1]) .. "##" .. k, k == selectAcc or push, imgui.SelectableFlags.SpanAllColumns) then
+				selectAcc = k
+				editAcc = false
 			end
 			if push then
 				imgui.PopStyleColor()
@@ -82,33 +228,30 @@ function imgui.OnDrawFrame()
 			imgui.NextColumn()
 		end
 		imgui.Columns(1)
-	elseif iShowListId == 1 then
+	elseif pageId == 1 then
 		imgui.Columns(5, _, false)
 		imgui.SetColumnWidth(-1, 160); imgui.Text(u8"Dialogue[ID]"); imgui.NextColumn()
 		imgui.SetColumnWidth(-1, 150); imgui.Text(u8"Nickname"); imgui.NextColumn()
 		imgui.SetColumnWidth(-1, 150); imgui.Text(u8"Server"); imgui.NextColumn()
 		imgui.SetColumnWidth(-1, 150); imgui.Text(u8"Entry"); imgui.NextColumn()
 		imgui.SetColumnWidth(-1, 150); imgui.Text(u8"Time"); imgui.NextColumn()
-		for k, v in pairs(tDialogInfo) do
-			print(tostring(string.gsub(v.title, "%{.*%}", "") .. "[" .. v.id .. "]"))
-			if tostring(string.gsub(v.title, "%{.*%}", "")) == 'Login' then
-				count = count + 1
-				if imgui.Selectable(tostring(u8(string.gsub(v.title, "%{.*%}", "") .. "[" .. v.id .. "]")) .. "##" .. k, k == iSelectItem, imgui.SelectableFlags.SpanAllColumns) then
-					iSelectItem = k
-				end
-				imgui.NextColumn()
-				imgui.Text(tostring(v.nick))
-				imgui.NextColumn()
-				imgui.Text(tostring(v.ip))
-				imgui.NextColumn()
-				imgui.Text(tostring(u8(v.text:len() > 20 and string.sub(hidePass(v.text), 1, 20) .. " .." or hidePass(v.text))))
-				imgui.NextColumn()
-				imgui.Text(tostring(v.time))
-				imgui.NextColumn()
+		for k, v in pairs(dialogResponses) do
+			count = count + 1
+			if imgui.Selectable(tostring(u8(string.gsub(v.title, "%{.*%}", "") .. "[" .. v.id .. "]")) .. "##" .. k, k == selectAcc, imgui.SelectableFlags.SpanAllColumns) then
+				selectAcc = k
 			end
+			imgui.NextColumn()
+			imgui.Text(tostring(v.nick))
+			imgui.NextColumn()
+			imgui.Text(tostring(v.ip))
+			imgui.NextColumn()
+			imgui.Text(tostring(u8(v.text:len() > 20 and string.sub(hidePass(v.text), 1, 20) .. " .." or hidePass(v.text))))
+			imgui.NextColumn()
+			imgui.Text(tostring(v.time))
+			imgui.NextColumn()
 		end
 		imgui.Columns(1)
-	elseif iShowListId == 2 then
+	elseif pageId == 2 then
 		imgui.Columns(2, _, false)
 		imgui.SetColumnWidth(-1, 500); imgui.Text(u8"Parameter"); imgui.NextColumn()
 		imgui.SetColumnWidth(-1, 150); imgui.Text(u8"Status"); imgui.NextColumn()
@@ -118,38 +261,36 @@ function imgui.OnDrawFrame()
 		imgui.NextColumn()
 		imgui.Text(u8(tSetData.hidepass and "On" or "Off")); imgui.NextColumn()
 		imgui.Columns(1)
-		delay = imgui.ImInt(tSetData.delay)
+		local delay = new.int(tSetData.delay)
 		if imgui.DragInt(u8'Login Delay', delay, 0.5, 0, 5000) then
-			tSetData.delay = delay.v
+			tSetData.delay = delay[0]
 			saveIni(false)
 		end
 	end
-	if count == 0 and iShowListId < 2 then
+	if count == 0 and pageId < 2 then
 		local size = imgui.GetWindowSize()
 		imgui.SetCursorPos(imgui.ImVec2(size.x / 2 - 55, size.y / 2 + 10))
-		imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImColor(40, 142, 110, 50):GetVec4())
-		imgui.PushStyleVar(imgui.StyleVar.WindowPadding, imgui.ImVec2(4.0, 2.0))
-		imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 10.0)
+		imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(40 / 255, 142 / 255, 110 / 255, 50 / 255))
+		imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(4.0, 2.0))
+		imgui.PushStyleVarFloat(imgui.StyleVar.ChildRounding, 10.0)
 		imgui.BeginChild("##bgEmpty", imgui.ImVec2(110, 20), false, imgui.WindowFlags.AlwaysUseWindowPadding)
 		imgui.Text(u8'  List is empty ...')
 		imgui.EndChild()
 		imgui.PopStyleVar(2)
 		imgui.PopStyleColor()
 	end
-	if iSelectItem > -1 then
+	if selectAcc > -1 then
 		imgui.SetCursorPos(imgui.ImVec2(451, 44))
-		imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImColor(12, 52, 40, 235):GetVec4())
+		imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(12 / 255, 52 / 255, 40 / 255, 235 / 255))
 		imgui.BeginChild("##bgTwo", imgui.ImVec2(247, 454), false, imgui.WindowFlags.AlwaysUseWindowPadding)
-		if iShowListId == 0 then
-			local data = tAccData[iSelectItem]
-			--imgui.PushFont(bigFont)
+		if pageId == 0 then
+			local data = tAccData[selectAcc]
 			imgui.Text(u8(data[1]))
-			--imgui.PopFont()
 			imgui.Separator()
 			imgui.Text(u8("Server: " .. data[2]))
 			imgui.Text(u8("Activity: " .. data[3]))
 			imgui.Text(u8("Total online: " .. math.floor(data[4] / 3600) .. " h."))
-			imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImColor(0, 0, 0, 0):GetVec4())
+			imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0, 0, 0, 0))
 			imgui.Columns(2, _, false)
 			imgui.Separator()
 			imgui.SetColumnWidth(-1, 90); imgui.Text(u8("Dialogue:")); imgui.NextColumn()
@@ -161,36 +302,43 @@ function imgui.OnDrawFrame()
 			local pData = data[5]
 			if pData then
 				for k, v in pairs(pData) do
-					imgui.Selectable(tostring(v.id), false, imgui.SelectableFlags.SpanAllColumns)
-					if imgui.BeginPopupContextItem() then
-						if imgui.Button(u8("Copy password"), imgui.ImVec2(150, 0)) then
-							setClipboardText(v.text)
-							imgui.CloseCurrentPopup()
+					if type(v) == "table" and v.id and v.text then
+						imgui.Selectable(tostring(v.id), false, imgui.SelectableFlags.SpanAllColumns)
+						if imgui.BeginPopupContextItem() then
+							if imgui.Button(u8("Copy password"), imgui.ImVec2(150, 0)) then
+								setClipboardText(v.text)
+								imgui.CloseCurrentPopup()
+							end
+							if imgui.Button(u8("To remove the password"), imgui.ImVec2(150, 0)) then
+								table.remove(tAccData[selectAcc][5], k)
+								imgui.CloseCurrentPopup()
+								saveIni(true)
+							end
+							imgui.EndPopup()
 						end
-						if imgui.Button(u8("To remove the password"), imgui.ImVec2(150, 0)) then -- needs fixing
-							tAccData[iSelectItem][5][k] = nil
-							imgui.CloseCurrentPopup()
-							saveIni(true)
-						end
-						imgui.EndPopup()
+						imgui.NextColumn()
+						imgui.Text(tostring(hidePass(v.text)))
+						imgui.NextColumn()
 					end
-					imgui.NextColumn()
-					imgui.Text(tostring(hidePass(v.text)))
-					imgui.NextColumn()
 				end
 			end
 			imgui.Separator()
 			imgui.Columns(1)
 			imgui.PopStyleColor()
-			if bEditAcc then
+			if editAcc then
 				imgui.PushItemWidth(215)
-				imgui.InputText("##nick", sInput[1])
-				imgui.InputText("##server", sInput[2])
+				imgui.InputText("##nick", editData.nick, sizeof(editData.nick))
+				imgui.InputText("##server", editData.server, sizeof(editData.server))
 				imgui.PopItemWidth()
+
 				if imgui.Button(u8("Save"), imgui.ImVec2(215, 0)) then
-					tAccData[iSelectItem][1] = sInput[1].v
-					tAccData[iSelectItem][2] = sInput[2].v
-					bEditAcc = false
+					tAccData[selectAcc][1] = u8(str(editData.nick))
+					tAccData[selectAcc][2] = u8(str(editData.server))
+					editAcc = false
+					saveIni(true)
+				end
+				if imgui.Button(u8("Cancel"), imgui.ImVec2(215, 0)) then
+					editAcc = false
 				end
 				imgui.Separator()
 			end
@@ -201,100 +349,69 @@ function imgui.OnDrawFrame()
 				sampSetLocalPlayerName(data[1])
 			end
 			if imgui.Button(u8("Change data"), imgui.ImVec2(215, 0)) then
-				bEditAcc = not bEditAcc
-				if bEditAcc then
-					sInput[1].v = data[1]
-					sInput[2].v = data[2]
-					saveIni(true)
-				end
+				editAcc = not editAcc
+				copy(editData.nick, editAcc and data[1] or "", sizeof(editData.nick))
+				copy(editData.server, editAcc and data[2] or "", sizeof(editData.server))
 			end
-			if imgui.Button(u8("Delete all data"), imgui.ImVec2(215, 0)) then -- needs fixing
-				table.remove(tAccData, iSelectItem)
-				--tAccData[iSelectItem] = nil 
-				iSelectItem = -1 
+			if imgui.Button(u8("Delete all data"), imgui.ImVec2(215, 0)) then
+				table.remove(tAccData, selectAcc)
+				selectAcc = -1
 				saveIni(true)
 			end
-			if imgui.Button(u8("Exit"), imgui.ImVec2(215, 0)) then iSelectItem = -1 end
-		elseif iShowListId == 1 then
-			local data = tDialogInfo[iSelectItem]
-			imgui.TextWrapped(u8("You are going to save the password for your account " .. data.nick .. " on the server " .. data.ip .. ".\n\nBy selecting save you agree to the unencrypted storage of your personal data.\the database is stored strictly on your PC, but is not protected from interference of other plug-ins/scripts/programs.\n\nYou confirm save?"))
+			if imgui.Button(u8("Exit"), imgui.ImVec2(215, 0)) then 
+				selectAcc = -1 
+			end
+		elseif pageId == 1 then
+			local data = dialogResponses[selectAcc]
+			local text = u8("You are going to save the password for your account " .. data.nick .. " on the server " .. data.ip .. ".\n\nBy selecting save you agree to the unencrypted storage of your personal data.\the database is stored strictly on your PC, but is not protected from interference of other plug-ins/scripts/programs.\n\nYou confirm save?")
+			imgui.TextWrapped(text)
 			if imgui.Button(u8("Save password"), imgui.ImVec2(215, 0)) then
 				local id = findAcc(data.nick, data.ip)
-				if id > -1 then
-					local dId = findDialog(id, data.id)
-					if dId == -1 then table.insert(tAccData[id][5], {id = data.id,text = data.text}) end
+				if data.id == 5 then
+					-- Change password: replace or add dialog with id 2
+					if id > -1 then
+						local replaced = false
+						for _, entry in ipairs(tAccData[id][5]) do
+							if entry.id == 2 then
+								entry.text = data.text
+								replaced = true
+								break
+							end
+						end
+						if not replaced then
+							table.insert(tAccData[id][5], {id = 2, text = data.text})
+						end
+					end
 				else
-					table.insert(tAccData, {data.nick,data.ip,os.date("%d.%m.%Y %H:%M:%S"),0,{{id = data.id,text = data.text}}})
+					if id > -1 then
+						local dId = findDialog(id, data.id)
+						if dId == -1 then 
+							table.insert(tAccData[id][5], {id = data.id, text = data.text}) 
+						end
+					else
+						table.insert(tAccData, {
+							data.nick,
+							data.ip,
+							os.date("%d.%m.%Y %H:%M:%S"),
+							0,
+							{
+								{ id = data.id, text = data.text }
+							}
+						})
+					end
 				end
-				iSelectItem = -1
+				selectAcc = -1
 				saveIni(true)
 			end
-			if imgui.Button(u8("Exit##2"), imgui.ImVec2(215, 0)) then iSelectItem = -1 end
+			if imgui.Button(u8("Exit##2"), imgui.ImVec2(215, 0)) then 
+				selectAcc = -1 
+			end
 		end
 		imgui.EndChild()
 		imgui.PopStyleColor()
 	end
 	imgui.End()
-end
-
-function ev.onShowDialog(dialogid, style, title, button1, button2, text)
-	if style == 1 or style == 3 then
-		local acc = getAcc()
-		local bool = false
-		if acc > -1 then
-			local dialog = findDialog(acc, dialogid)
-			if dialog > -1 then
-				lua_thread.create(sendlogin, dialogid, 1, 0, tostring(tAccData[acc][5][dialog].text), tSetData.delay)
-				return false
-			else
-				bool = true
-			end
-		else
-			bool = true
-		end
-		if bool then
-			tDialogData.check = true
-			tDialogData.id = dialogid
-			tDialogData.title = title
-		end
-	else
-		tDialogData.check = false
-		tDialogData.id = -1
-		tDialogData.title = ""
-	end
-end
-
-function ev.onSendDialogResponse(dialogid, button, list, text)
-	if tDialogData.check and tDialogData.id == dialogid and button == 1 then
-		local ip, port = sampGetCurrentServerAddress()
-		table.insert(tDialogInfo, {
-			id = dialogid,
-			title = tDialogData.title,
-			text = text,
-			time = os.date("%H:%M:%S"),
-			ip = ip .. ":" .. port,
-			nick = tostring(sampGetPlayerNickname(select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))))
-		})
-		tDialogData.check = false
-		tDialogData.id = -1
-		tDialogData.title = ""
-	end
-end
-
-function ev.onPlayerQuit(playerId, reason) 
-	updateAcc()
-end
-
-function onWindowMessage(msg, wparam, lparam)
-	if msg == 0x100 or msg == 0x101 then
-		if (wparam == vkeys.VK_ESCAPE and bMainWindow.v) and not isPauseMenuActive() then
-			consumeWindowMessage(true, false)
-			if msg == 0x101 then
-				bMainWindow.v = false
-			end
-		end
-	end
-end
+end).HideCursor = false
 
 function blankIni(data)
 	if data then
@@ -345,105 +462,3 @@ function saveIni(data)
 		end
 	end
 end
-
-function hidePass(password)
-	return tSetData.hidepass and string.gsub(password, ".", "*") or password
-end
-
-function findDialog(id, dialog)
-	for k, v in pairs(tAccData[id][5]) do
-		if v.id == dialog then
-			return k
-		end
-	end
-	return -1
-end
-
-function findAcc(nick, ip)
-	for k, v in pairs(tAccData) do
-		if nick == v[1] and ip == v[2] then
-			return k
-		end
-	end
-	return -1
-end
-
-function getAcc()
-	local nick, ip, port  = tostring(sampGetPlayerNickname(select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)))), sampGetCurrentServerAddress()
-	return findAcc(nick, ip .. ":" .. port)
-end
-
-function updateAcc()
-	local acc = getAcc()
-	if acc > -1 then
-		tAccData[acc][3] = os.date("%d.%m.%Y %H:%M:%S")
-		if iSessTime > 0 then
-			tAccData[acc][4] = tAccData[acc][4] + (os.time() - iSessTime)
-			iSessTime = os.time()
-		end
-	end
-end
-
-function sendlogin(dialogid, button, list, text, delay)
-	wait(delay) sampSendDialogResponse(dialogid, button, list, text)
-end
-
-function apply_style()
-	local s = imgui.GetStyle()
-	local clrs = s.Colors
-	local clr = imgui.Col
-	local im4 = imgui.ImVec4
-	local im2 = imgui.ImVec2
-	s.WindowPadding = im2(15, 15)
-	s.WindowRounding = 6.0
-	s.FramePadding = im2(5, 5)
-	s.FrameRounding = 4.0
-	s.ItemSpacing = im2(12, 8)
-	s.ItemInnerSpacing = im2(8, 6)
-	s.IndentSpacing = 25.0
-	s.ScrollbarSize = 15.0
-	s.ScrollbarRounding = 9.0
-	s.GrabMinSize = 5.0
-	s.GrabRounding = 3.0
-	clrs[clr.Text] = im4(0.80, 0.80, 0.83, 1.00)
-	clrs[clr.TextDisabled] = im4(0.24, 0.23, 0.29, 1.00)
-	clrs[clr.WindowBg] = im4(0.06, 0.05, 0.07, 1.00)
-	clrs[clr.ChildWindowBg] = im4(0.07, 0.07, 0.09, 1.00)
-	clrs[clr.PopupBg] = im4(0.07, 0.07, 0.09, 1.00)
-	clrs[clr.Border] = im4(0.80, 0.80, 0.83, 0.88)
-	clrs[clr.BorderShadow] = im4(0.92, 0.91, 0.88, 0.00)
-	clrs[clr.FrameBg] = im4(0.10, 0.09, 0.12, 1.00)
-	clrs[clr.FrameBgHovered] = im4(0.24, 0.23, 0.29, 1.00)
-	clrs[clr.FrameBgActive] = im4(0.56, 0.56, 0.58, 1.00)
-	clrs[clr.TitleBg] = im4(0.76, 0.31, 0.00, 1.00)
-	clrs[clr.TitleBgCollapsed] = im4(1.00, 0.98, 0.95, 0.75)
-	clrs[clr.TitleBgActive] = im4(0.80, 0.33, 0.00, 1.00)
-	clrs[clr.MenuBarBg] = im4(0.10, 0.09, 0.12, 1.00)
-	clrs[clr.ScrollbarBg] = im4(0.10, 0.09, 0.12, 1.00)
-	clrs[clr.ScrollbarGrab] = im4(0.80, 0.80, 0.83, 0.31)
-	clrs[clr.ScrollbarGrabHovered] = im4(0.56, 0.56, 0.58, 1.00)
-	clrs[clr.ScrollbarGrabActive] = im4(0.06, 0.05, 0.07, 1.00)
-	clrs[clr.ComboBg] = im4(0.19, 0.18, 0.21, 1.00)
-	clrs[clr.CheckMark] = im4(1.00, 0.42, 0.00, 0.53)
-	clrs[clr.SliderGrab] = im4(1.00, 0.42, 0.00, 0.53)
-	clrs[clr.SliderGrabActive] = im4(1.00, 0.42, 0.00, 1.00)
-	clrs[clr.Button] = im4(0.10, 0.09, 0.12, 1.00)
-	clrs[clr.ButtonHovered] = im4(0.24, 0.23, 0.29, 1.00)
-	clrs[clr.ButtonActive] = im4(0.56, 0.56, 0.58, 1.00)
-	clrs[clr.Header] = im4(0.10, 0.09, 0.12, 1.00)
-	clrs[clr.HeaderHovered] = im4(0.56, 0.56, 0.58, 1.00)
-	clrs[clr.HeaderActive] = im4(0.06, 0.05, 0.07, 1.00)
-	clrs[clr.ResizeGrip] = im4(0.00, 0.00, 0.00, 0.00)
-	clrs[clr.ResizeGripHovered] = im4(0.56, 0.56, 0.58, 1.00)
-	clrs[clr.ResizeGripActive] = im4(0.06, 0.05, 0.07, 1.00)
-	clrs[clr.CloseButton] = im4(0.40, 0.39, 0.38, 0.16)
-	clrs[clr.CloseButtonHovered] = im4(0.40, 0.39, 0.38, 0.39)
-	clrs[clr.CloseButtonActive] = im4(0.40, 0.39, 0.38, 1.00)
-	clrs[clr.PlotLines] = im4(0.40, 0.39, 0.38, 0.63)
-	clrs[clr.PlotLinesHovered] = im4(0.25, 1.00, 0.00, 1.00)
-	clrs[clr.PlotHistogram] = im4(0.40, 0.39, 0.38, 0.63)
-	clrs[clr.PlotHistogramHovered] = im4(0.25, 1.00, 0.00, 1.00)
-	clrs[clr.TextSelectedBg] = im4(0.25, 1.00, 0.00, 0.43)
-	clrs[clr.ModalWindowDarkening] = im4(1.00, 0.98, 0.95, 0.73)
-end
-apply_style()
