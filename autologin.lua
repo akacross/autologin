@@ -1,6 +1,6 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.2.2")
+script_version("0.2.3")
 script_url("http://akacross.net/")
 
 require "moonloader"
@@ -47,11 +47,20 @@ function main()
 	repeat wait(0) until isSampAvailable()
 
 	sampRegisterChatCommand("accman", function()
-		window[0] = not window[0] 
+		window[0] = not window[0]
+		if window[0] then
+			pageId = 0
+			editAcc = false
+			selectAcc = -1
+		end
 	end)
 
 	if getAcc() > -1 then 
 		sessionTime = os.time() 
+	end
+
+	if tSetData.delay < 500 then
+		tSetData.delay = 500
 	end
 
 	wait(-1)
@@ -170,7 +179,75 @@ end
 
 imgui.OnInitialize(function()
     imgui.GetIO().IniFilename = nil
+	local color = {r = 30 / 255, g = 101 / 255, b = 73 / 255, a = 1}
+	apply_custom_style(color)
 end)
+
+function apply_custom_style(color)
+    imgui.SwitchContext()
+    local ImVec4 = imgui.ImVec4
+    local ImVec2 = imgui.ImVec2
+    local style = imgui.GetStyle()
+	style.WindowRounding = 0
+	style.WindowPadding = ImVec2(8, 8)
+	style.WindowTitleAlign = ImVec2(0.5, 0.5)
+	style.FrameRounding = 0
+	style.ItemSpacing = ImVec2(8, 4)
+	style.ScrollbarSize = 10
+	style.ScrollbarRounding = 3
+	style.GrabMinSize = 10
+	style.GrabRounding = 0
+	style.Alpha = 1
+	style.FramePadding = ImVec2(4, 3)
+	style.ItemInnerSpacing = ImVec2(4, 4)
+	style.TouchExtraPadding = ImVec2(0, 0)
+	style.IndentSpacing = 21
+	style.ColumnsMinSpacing = 6
+	style.ButtonTextAlign = ImVec2(0.5, 0.5)
+	style.DisplayWindowPadding = ImVec2(22, 22)
+	style.DisplaySafeAreaPadding = ImVec2(4, 4)
+	style.AntiAliasedLines = true
+	style.CurveTessellationTol = 1.25
+    local colors = style.Colors
+    local clr = imgui.Col
+    colors[clr.FrameBg]                = ImVec4(color.r, color.g, color.b, 0.7)
+	colors[clr.FrameBgHovered]         = ImVec4(color.r, color.g, color.b, 0.4)
+	colors[clr.FrameBgActive]          = ImVec4(color.r, color.g, color.b, 0.9)
+	colors[clr.TitleBg]                = ImVec4(color.r, color.g, color.b, 1.0)
+	colors[clr.TitleBgActive]          = ImVec4(color.r, color.g, color.b, 1.0)
+	colors[clr.TitleBgCollapsed]       = ImVec4(color.r, color.g, color.b, 0.79)
+    colors[clr.CheckMark]              = ImVec4(color.r + 0.13, color.g + 0.13, color.b + 0.13, 1.00)
+    colors[clr.SliderGrab]             = ImVec4(0.88, 0.26, 0.24, 1.00)
+    colors[clr.SliderGrabActive]       = ImVec4(0.98, 0.26, 0.26, 1.00)
+    colors[clr.Button]                 = ImVec4(color.r, color.g, color.b, 0.8)
+	colors[clr.ButtonHovered]          = ImVec4(color.r, color.g, color.b, 0.63)
+	colors[clr.ButtonActive]           = ImVec4(color.r, color.g, color.b, 1.0)
+	colors[clr.Header]                 = ImVec4(color.r, color.g, color.b, 0.6)
+	colors[clr.HeaderHovered]          = ImVec4(color.r, color.g, color.b, 0.43)
+	colors[clr.HeaderActive]           = ImVec4(color.r, color.g, color.b, 0.8)
+    colors[clr.Separator]              = colors[clr.Border]
+    colors[clr.SeparatorHovered]       = ImVec4(0.75, 0.10, 0.10, 0.78)
+    colors[clr.SeparatorActive]        = ImVec4(0.75, 0.10, 0.10, 1.00)
+    colors[clr.ResizeGrip]             = ImVec4(color.r, color.g, color.b, 0.8)
+	colors[clr.ResizeGripHovered]      = ImVec4(color.r, color.g, color.b, 0.63)
+	colors[clr.ResizeGripActive]       = ImVec4(color.r, color.g, color.b, 1.0)
+    colors[clr.TextSelectedBg]         = ImVec4(0.98, 0.26, 0.26, 0.35)
+    colors[clr.Text]                   = ImVec4(1.00, 1.00, 1.00, 1.00)
+    colors[clr.TextDisabled]           = ImVec4(0.50, 0.50, 0.50, 1.00)
+    colors[clr.WindowBg]               = ImVec4(0.06, 0.06, 0.06, 0.94)
+    colors[clr.PopupBg]                = ImVec4(0.08, 0.08, 0.08, 0.94)
+    colors[clr.Border]                 = ImVec4(color.r, color.g, color.b, 0.4)
+    colors[clr.BorderShadow]           = ImVec4(0.00, 0.00, 0.00, 0.00)
+    colors[clr.MenuBarBg]              = ImVec4(0.14, 0.14, 0.14, 1.00)
+    colors[clr.ScrollbarBg]            = ImVec4(0.02, 0.02, 0.02, 0.53)
+    colors[clr.ScrollbarGrab]          = ImVec4(color.r, color.g, color.b, 0.8)
+    colors[clr.ScrollbarGrabHovered]   = ImVec4(0.41, 0.41, 0.41, 1.00)
+    colors[clr.ScrollbarGrabActive]    = ImVec4(0.51, 0.51, 0.51, 1.00)
+    colors[clr.PlotLines]              = ImVec4(0.61, 0.61, 0.61, 1.00)
+    colors[clr.PlotLinesHovered]       = ImVec4(1.00, 0.43, 0.35, 1.00)
+    colors[clr.PlotHistogram]          = ImVec4(0.90, 0.70, 0.00, 1.00)
+    colors[clr.PlotHistogramHovered]   = ImVec4(1.00, 0.60, 0.00, 1.00)
+end
 
 imgui.OnFrame(function() return window[0] end,
 function(self)
@@ -262,8 +339,10 @@ function(self)
 		imgui.Text(u8(tSetData.hidepass and "On" or "Off")); imgui.NextColumn()
 		imgui.Columns(1)
 		local delay = new.int(tSetData.delay)
-		if imgui.DragInt(u8'Login Delay', delay, 0.5, 0, 5000) then
-			tSetData.delay = delay[0]
+		if imgui.DragInt(u8'Login Delay', delay, 0.5, 500, 5000) then
+			if delay[0] >= 500 and delay[0] <= 5000 then
+				tSetData.delay = delay[0]
+			end
 			saveIni(false)
 		end
 	end
@@ -282,7 +361,7 @@ function(self)
 	if selectAcc > -1 then
 		imgui.SetCursorPos(imgui.ImVec2(451, 44))
 		imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(12 / 255, 52 / 255, 40 / 255, 235 / 255))
-		imgui.BeginChild("##bgTwo", imgui.ImVec2(247, 454), false, imgui.WindowFlags.AlwaysUseWindowPadding)
+		imgui.BeginChild("##bgTwo", imgui.ImVec2(247, 448), false, imgui.WindowFlags.AlwaysUseWindowPadding)
 		if pageId == 0 then
 			local data = tAccData[selectAcc]
 			imgui.Text(u8(data[1]))
