@@ -1,6 +1,6 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.2.3")
+script_version("0.2.5")
 script_url("http://akacross.net/")
 
 require "moonloader"
@@ -12,37 +12,52 @@ local sampev = require 'lib.samp.events'
 encoding.default = 'CP1251'
 local u8 = encoding.UTF8
 
-local path = getWorkingDirectory() .. '\\config\\' 
-local cfg = path .. 'autologin.json' 
-local base = path .. 'account.base'
+local workingDir = getWorkingDirectory()
+local configPath = workingDir .. '\\config\\' 
+local settingsFile = configPath .. 'autologin.json'
+local accountsFile = configPath .. 'account.base'
 
 local new, str, sizeof, copy = imgui.new, ffi.string, ffi.sizeof, ffi.copy
 local ped, h = playerPed, playerHandle
 
-local tSetData = {hidepass = false, delay = 500}
+local tSetData = {hidepass = true, delay = 500}
 local tAccData = {}
-
 local window = new.bool(false)
-
 local pageId = 0
 local selectAcc = -1
 local sessionTime = 0
-
-local editAcc = false
-local editData = {
-	nick = new.char[128](),
-	server = new.char[128]()
-}
-
+local currNick = ""
+local loginDelay = new.int(500)
 local dialogData = {check = false, id = -1, title = ''}
 local dialogResponses = {}
+local editAcc = false
+local editData = {
+	nick = new.char[128]("Nickname"),
+	server = new.char[128]("IP:Port")
+}
 
 function main()
 	if not isSampLoaded() or not isSampfuncsLoaded() then return end
 
-	if not doesDirectoryExist(path) then createDirectory(path) end
-	if doesFileExist(cfg) then loadIni(false) else blankIni(false) end
-	if doesFileExist(base) then loadIni(true) else blankIni(true) end
+	createDirectory(configPath)
+
+	if doesFileExist(settingsFile) then
+		local data = loadJson(settingsFile)
+		if data then
+			tSetData = deepCopy(data)
+		end
+	else
+		saveJson(tSetData, settingsFile)
+	end
+
+	if doesFileExist(accountsFile) then
+		local data = loadJson(accountsFile)
+		if data then
+			tAccData = deepCopy(data)
+		end
+	else
+		saveJson(tAccData, accountsFile)
+	end
 
 	repeat wait(0) until isSampAvailable()
 
@@ -55,8 +70,8 @@ function main()
 		end
 	end)
 
-	if getAcc() > -1 then 
-		sessionTime = os.time() 
+	if getAcc() > -1 then
+		sessionTime = os.time()
 	end
 
 	if tSetData.delay < 500 then
@@ -67,11 +82,15 @@ function main()
 end
 
 function getNick()
+	if currNick ~= "" then
+		return currNick
+	end
 	local result, id = sampGetPlayerIdByCharHandle(ped)
 	if not result then 
 		return -1
 	end
-	return sampGetPlayerNickname(id)
+	currNick = sampGetPlayerNickname(id)
+	return currNick
 end
 
 function findAcc(nick, ip)
@@ -115,7 +134,8 @@ end
 function onScriptTerminate(scr, quitGame)
 	if scr == script.this then
 		updateAcc()
-		saveIni(true)
+		saveJson(tSetData, settingsFile)
+		saveJson(tAccData, accountsFile)
 	end
 end
 
@@ -332,19 +352,34 @@ function(self)
 		imgui.Columns(2, _, false)
 		imgui.SetColumnWidth(-1, 500); imgui.Text(u8"Parameter"); imgui.NextColumn()
 		imgui.SetColumnWidth(-1, 150); imgui.Text(u8"Status"); imgui.NextColumn()
+
 		if imgui.Selectable(tostring(u8("Hide passwords")), false, imgui.SelectableFlags.SpanAllColumns) then
-			tSetData.hidepass = not tSetData.hidepass saveIni(false)
+			tSetData.hidepass = not tSetData.hidepass 
+			saveJson(tSetData, settingsFile)
 		end
 		imgui.NextColumn()
 		imgui.Text(u8(tSetData.hidepass and "On" or "Off")); imgui.NextColumn()
-		imgui.Columns(1)
-		local delay = new.int(tSetData.delay)
-		if imgui.DragInt(u8'Login Delay', delay, 0.5, 500, 5000) then
-			if delay[0] >= 500 and delay[0] <= 5000 then
-				tSetData.delay = delay[0]
-			end
-			saveIni(false)
+
+		imgui.Text(u8"Login Delay"); imgui.NextColumn()
+		imgui.PushItemWidth(-1)
+		local step = 50
+		local min = 500
+		local max = 5000
+		
+		-- Snap before showing the slider
+		loginDelay[0] = math.floor((loginDelay[0] + step/2) / step) * step
+		if loginDelay[0] < min then loginDelay[0] = min end
+		if loginDelay[0] > max then loginDelay[0] = max end
+		
+		if imgui.SliderInt("##login_delay", loginDelay, min, max, "%d ms") then
+			-- No need to snap again, already snapped above
+			tSetData.delay = loginDelay[0]
+			saveJson(tSetData, settingsFile)
 		end
+		imgui.PopItemWidth()
+		imgui.NextColumn()
+
+		imgui.Columns(1)
 	end
 	if count == 0 and pageId < 2 then
 		local size = imgui.GetWindowSize()
@@ -391,7 +426,7 @@ function(self)
 							if imgui.Button(u8("To remove the password"), imgui.ImVec2(150, 0)) then
 								table.remove(tAccData[selectAcc][5], k)
 								imgui.CloseCurrentPopup()
-								saveIni(true)
+								saveJson(tAccData, accountsFile)
 							end
 							imgui.EndPopup()
 						end
@@ -414,7 +449,7 @@ function(self)
 					tAccData[selectAcc][1] = u8(str(editData.nick))
 					tAccData[selectAcc][2] = u8(str(editData.server))
 					editAcc = false
-					saveIni(true)
+					saveJson(tAccData, accountsFile)
 				end
 				if imgui.Button(u8("Cancel"), imgui.ImVec2(215, 0)) then
 					editAcc = false
@@ -426,6 +461,7 @@ function(self)
 				local ip, port = string.match(data[2], "(.+)%:(%d+)")
 				sampConnectToServer(ip, tonumber(port))
 				sampSetLocalPlayerName(data[1])
+				currNick = data[1]
 			end
 			if imgui.Button(u8("Change data"), imgui.ImVec2(215, 0)) then
 				editAcc = not editAcc
@@ -435,7 +471,7 @@ function(self)
 			if imgui.Button(u8("Delete all data"), imgui.ImVec2(215, 0)) then
 				table.remove(tAccData, selectAcc)
 				selectAcc = -1
-				saveIni(true)
+				saveJson(tAccData, accountsFile)
 			end
 			if imgui.Button(u8("Exit"), imgui.ImVec2(215, 0)) then 
 				selectAcc = -1 
@@ -480,7 +516,7 @@ function(self)
 					end
 				end
 				selectAcc = -1
-				saveIni(true)
+				saveJson(tAccData, accountsFile)
 			end
 			if imgui.Button(u8("Exit##2"), imgui.ImVec2(215, 0)) then 
 				selectAcc = -1 
@@ -492,52 +528,42 @@ function(self)
 	imgui.End()
 end).HideCursor = false
 
-function blankIni(data)
-	if data then
-		tAccData = {}
-		saveIni(true)
-	else
-		tSetData = {hidepass = false, delay = 500}
-		saveIni(false)
-	end
+function isTableEmpty(t)
+    return type(t) == "table" and next(t) == nil
 end
 
-function loadIni(data)
-	if data then
-		local f = io.open(base, "r")
-		if f then
-			tAccData = decodeJson(f:read("*all"))
-			f:close()
-		end
-	else
-		local f = io.open(cfg, "r")
-		if f then
-			tSetData = decodeJson(f:read("*all"))
-			f:close()
-		end
+function saveJson(data, path)
+    if not data or not path or isTableEmpty(data) then
+		return false 
 	end
+    local file = io.open(path, "w")
+    if file then
+        file:write(encodeJson(data))
+        file:close()
+        return true
+    end
+    return false
 end
 
-function saveIni(data)
-	if data then
-		if table.maxn(tAccData) > 0 then
-			local f = io.open(base, "w")
-			f:close()
-			if f then
-				f = io.open(base, "r+")
-				f:write(encodeJson(tAccData))
-				f:close()
-			end
-		end
-	else
-		if type(tSetData) == "table" then
-			local f = io.open(cfg, "w")
-			f:close()
-			if f then
-				f = io.open(cfg, "r+")
-				f:write(encodeJson(tSetData))
-				f:close()
-			end
-		end
+function loadJson(path)
+	if not path then return false end
+	local file = io.open(path, "r")
+	if file then
+		local content = file:read("*all")
+		file:close()
+		return decodeJson(content)
 	end
+	return false
+end
+
+function deepCopy(original)
+    local copy = {}
+    for k, v in pairs(original) do
+        if type(v) == "table" then
+            copy[k] = deepCopy(v)
+        else
+            copy[k] = v
+        end
+    end
+    return copy
 end
