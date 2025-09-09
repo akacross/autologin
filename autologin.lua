@@ -1,6 +1,6 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.2.5")
+script_version("0.2.5h1")
 script_url("http://akacross.net/")
 
 require "moonloader"
@@ -79,6 +79,10 @@ function main()
 	end
 
 	wait(-1)
+end
+
+function sampev.onSendClientJoin()
+	currNick = ""
 end
 
 function getNick()
