@@ -1,6 +1,6 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.2.5h1")
+script_version("0.2.5h2")
 script_url("http://akacross.net/")
 
 require "moonloader"
@@ -26,6 +26,7 @@ local window = new.bool(false)
 local pageId = 0
 local selectAcc = -1
 local sessionTime = 0
+local activeAccIndex = -1
 local currNick = ""
 local loginDelay = new.int(500)
 local dialogData = {check = false, id = -1, title = ''}
@@ -37,7 +38,9 @@ local editData = {
 }
 
 function main()
-	if not isSampLoaded() or not isSampfuncsLoaded() then return end
+    if not isSampLoaded() then return end
+
+    while not isSampAvailable() do wait(100) end
 
 	createDirectory(configPath)
 
@@ -59,26 +62,27 @@ function main()
 		saveJson(tAccData, accountsFile)
 	end
 
-	repeat wait(0) until isSampAvailable()
-
 	sampRegisterChatCommand("accman", function()
 		window[0] = not window[0]
 		if window[0] then
+			--framePool.HideCursor = false
+
 			pageId = 0
 			editAcc = false
 			selectAcc = -1
 		end
 	end)
 
-	if getAcc() > -1 then
-		sessionTime = os.time()
-	end
-
 	if tSetData.delay < 500 then
 		tSetData.delay = 500
 	end
 
-	wait(-1)
+	-- Keep the active account + session clock current while the game is alive,
+	-- so onScriptTerminate can bank the session time without any SAMP calls.
+	while true do
+		wait(1000)
+		updateAcc()
+	end
 end
 
 function sampev.onSendClientJoin()
@@ -108,6 +112,7 @@ end
 
 function getAcc()
 	local ip, port = sampGetCurrentServerAddress()
+	if not ip or not port then return -1 end
 	return findAcc(getNick(), ip .. ":" .. port)
 end
 
@@ -124,20 +129,38 @@ function hidePass(password)
 	return tSetData.hidepass and string.gsub(password, ".", "*") or password
 end
 
+-- Refreshes the cached active account and rolls the session clock forward.
+-- Safe to call while the game is alive (it queries SAMP via getAcc); must
+-- NOT be called from onScriptTerminate — see the note there.
 function updateAcc()
 	local acc = getAcc()
-	if acc > -1 then
-		tAccData[acc][3] = os.date("%d.%m.%Y %H:%M:%S")
-		if sessionTime > 0 then
-			tAccData[acc][4] = tAccData[acc][4] + (os.time() - sessionTime)
-			sessionTime = os.time()
+	if acc > -1 and tAccData[acc] then
+		local now = os.time()
+		if activeAccIndex ~= acc then
+			-- entered (or switched into) a known account: start its clock
+			activeAccIndex = acc
+			sessionTime = now
 		end
+		tAccData[acc][3] = os.date("%d.%m.%Y %H:%M:%S")
+		tAccData[acc][4] = (tAccData[acc][4] or 0) + (now - sessionTime)
+		sessionTime = now
+	else
+		-- not in a known account (menu / unknown server): stop timing
+		activeAccIndex = -1
 	end
 end
 
 function onScriptTerminate(scr, quitGame)
 	if scr == script.this then
-		updateAcc()
+		-- Bank the final slice of the session using ONLY cached state. The old
+		-- code called updateAcc() here, which queries SAMP (sampGetCurrentServerAddress
+		-- / sampGetPlayerNickname); on quit samp.dll is already tearing down, so
+		-- those reads hit freed memory and crashed (ACCESS_VIOLATION). Never touch
+		-- SAMP in a terminate handler.
+		if activeAccIndex > -1 and sessionTime > 0 and tAccData[activeAccIndex] then
+			tAccData[activeAccIndex][3] = os.date("%d.%m.%Y %H:%M:%S")
+			tAccData[activeAccIndex][4] = (tAccData[activeAccIndex][4] or 0) + (os.time() - sessionTime)
+		end
 		saveJson(tSetData, settingsFile)
 		saveJson(tAccData, accountsFile)
 	end
@@ -328,6 +351,19 @@ function(self)
 			imgui.Text(tostring(math.floor(v[4] / 3600)) .. u8" h.")
 			imgui.NextColumn()
 		end
+
+		if imgui.Button("+") then
+			table.insert(tAccData, {
+				"Nickname",
+				"0.0.0.0",
+				os.date("%d.%m.%Y %H:%M:%S"),
+				0,
+				{
+					{id = 0, text = ""}
+				}
+			})
+		end
+
 		imgui.Columns(1)
 	elseif pageId == 1 then
 		imgui.Columns(5, _, false)
