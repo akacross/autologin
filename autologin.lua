@@ -1,7 +1,14 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.2.5h2")
+script_version("0.2.6")
 script_url("http://akacross.net/")
+
+-- Compatibility layer: by default autologin uses SF.lua + RakLua, so it works
+-- WITHOUT SAMPFUNCS.asi and CLEO.asi. If you'd rather use SAMPFUNCS + CLEO
+-- (which provide the SAMP API themselves), comment out the three lines below.
+local RakLua = require 'RakLua'
+RakLua.defineSampLuaCompatibility()
+pcall(require, 'sflua')
 
 require "moonloader"
 local ffi = require 'ffi'
@@ -13,9 +20,38 @@ encoding.default = 'CP1251'
 local u8 = encoding.UTF8
 
 local workingDir = getWorkingDirectory()
-local configPath = workingDir .. '\\config\\' 
-local settingsFile = configPath .. 'autologin.json'
-local accountsFile = configPath .. 'account.base'
+
+-- Old plaintext locations (game config folder) — used only for one-time migration.
+local oldConfigPath   = workingDir .. '\\config\\'
+local oldSettingsFile = oldConfigPath .. 'autologin.json'
+local oldAccountsFile = oldConfigPath .. 'account.base'
+
+-- New locations: accounts + settings live in Roaming AppData; the AES key lives
+-- in Local AppData, deliberately apart from the account base (a leaked base file
+-- can't be decrypted without the key).
+local function secureDir(csidl)
+	local p = getFolderPath(csidl)
+	if not p or p == '' then p = workingDir .. '\\config' end -- fallback if AppData unavailable
+	return p .. '\\autologin\\'
+end
+local appDataDir   = secureDir(0x1A) -- CSIDL_APPDATA (Roaming)
+local keyDir       = secureDir(0x1C) -- CSIDL_LOCAL_APPDATA (Local)
+local settingsFile = appDataDir .. 'autologin.json'
+local accountsFile = appDataDir .. 'account.base'
+local keyFile      = keyDir     .. 'autologin.key'
+
+-- Password-encryption state (see the secure-storage section below).
+local bit = require 'bit'
+local crypto; do local ok, m = pcall(require, 'crypto_lua'); if ok then crypto = m end end
+local SCRIPT_SECRET = 'autologin::akacross::v1' -- versioning salt; leave as-is
+-- >>> PERSONALIZE THIS <<< It is mixed into your encryption key, so even someone
+-- who copies your account.base + key files cannot decrypt them without also
+-- knowing this value. Change it to anything unique and keep it private.
+-- (Changing it later re-locks existing data; autologin will re-key from your
+-- config\account.base.bak automatically, or you re-enter passwords once.)
+local USER_SECRET   = 'change-me-to-your-own-secret'
+local dataKey       = nil   -- raw AES key, in memory only
+local cryptoReady   = false -- set true by the self-test once AES round-trips
 
 local new, str, sizeof, copy = imgui.new, ffi.string, ffi.sizeof, ffi.copy
 local ped, h = playerPed, playerHandle
@@ -37,12 +73,179 @@ local editData = {
 	server = new.char[128]("IP:Port")
 }
 
+-- ===========================================================================
+-- Secure password storage (AES-256 via crypto_lua)
+-- Passwords are encrypted on disk and decrypted only in memory. The AES data
+-- key is random per install, machine-wrapped (bound to this user + PC), and
+-- kept in Local AppData separate from the base — so a leaked base file can't be
+-- decrypted, and a leaked key file is useless on another system.
+-- ===========================================================================
+
+-- Byte-wise XOR against a repeating key stream (used to machine-wrap the key).
+local function xorStream(data, keyBytes)
+	local n = #keyBytes
+	if n == 0 then return data end
+	local out = {}
+	for i = 1, #data do
+		out[i] = string.char(bit.bxor(data:byte(i), keyBytes:byte((i - 1) % n + 1)))
+	end
+	return table.concat(out)
+end
+
+-- Deterministic per-system value: binds the stored key to this user + machine.
+local function machineKey()
+	local user = os.getenv('USERNAME') or os.getenv('USER') or 'user'
+	local host = os.getenv('COMPUTERNAME') or 'pc'
+	return crypto.sha256(user .. '|' .. host .. '|' .. USER_SECRET .. '|' .. SCRIPT_SECRET)
+end
+
+-- Load the machine-wrapped data key, or generate + persist one on first run.
+-- Returns true only if a usable key is loaded or freshly generated AND persisted.
+-- We never keep a generated key we couldn't write back, so encryption is only
+-- ever enabled when the key is safely on disk for next session.
+local function loadOrCreateDataKey()
+	if type(crypto) ~= 'table' or type(crypto.aes_generate_key) ~= 'function' then return false end
+	local mk = machineKey()
+	local f = io.open(keyFile, 'rb')
+	if f then
+		local wrapped = f:read('*a'); f:close()
+		if wrapped and #wrapped > 0 then
+			local ok, key = pcall(function() return xorStream(crypto.base64_decode(wrapped), mk) end)
+			if ok and key and #key > 0 then dataKey = key; return true end
+		end
+	end
+	local ok, key = pcall(crypto.aes_generate_key)
+	if not ok or not key then return false end
+	local w = io.open(keyFile, 'wb')
+	if not w then
+		print('[autologin] WARNING: could not open key file for writing at ' .. keyFile .. ' - encryption disabled this session.')
+		return false
+	end
+	w:write(crypto.base64_encode(xorStream(key, mk))); w:close()
+	local vf = io.open(keyFile, 'rb')
+	local back = vf and vf:read('*a') or nil
+	if vf then vf:close() end
+	if not back or #back == 0 then
+		print('[autologin] WARNING: key file did not persist at ' .. keyFile .. ' - encryption disabled this session.')
+		return false
+	end
+	dataKey = key
+	return true
+end
+
+-- Verify AES actually round-trips before we trust it with real passwords.
+local function cryptoSelfTest()
+	if type(crypto) ~= 'table' or type(crypto.aes_encode) ~= 'function' or not dataKey then return false end
+	local ok, res = pcall(function()
+		local iv = crypto.aes_generate_iv()
+		local msg = 'selftest\1\2\3-ABCxyz'
+		return crypto.aes_decode(crypto.aes_encode(msg, dataKey, iv), dataKey, iv) == msg
+	end)
+	return ok and res == true
+end
+
+-- Encrypt/decrypt a single password field. Stored form: "AES1:<b64 iv>:<b64 ct>".
+-- Falls back to plaintext passthrough if crypto isn't ready, so login never breaks.
+local function encField(plain)
+	if not cryptoReady or type(plain) ~= 'string' then return plain end
+	local ok, out = pcall(function()
+		local iv = crypto.aes_generate_iv()
+		return 'AES1:' .. crypto.base64_encode(iv) .. ':' .. crypto.base64_encode(crypto.aes_encode(plain, dataKey, iv))
+	end)
+	return ok and out or plain
+end
+
+local function decField(stored)
+	if type(stored) ~= 'string' then return stored end
+	local ivB, ctB = stored:match('^AES1:(.-):(.*)$')
+	if not ivB or not cryptoReady then return stored end -- plaintext / legacy, or crypto down
+	local ok, pt = pcall(function()
+		return crypto.aes_decode(crypto.base64_decode(ctB), dataKey, crypto.base64_decode(ivB))
+	end)
+	return ok and pt or stored
+end
+
+-- Apply fn to every password field (tAccData[k][5][j].text) in a base table.
+local function mapPasswords(data, fn)
+	if type(data) ~= 'table' then return data end
+	for _, acc in pairs(data) do
+		if type(acc) == 'table' and type(acc[5]) == 'table' then
+			for _, entry in pairs(acc[5]) do
+				if type(entry) == 'table' and type(entry.text) == 'string' then
+					entry.text = fn(entry.text)
+				end
+			end
+		end
+	end
+	return data
+end
+
+-- Load the base and decrypt passwords into memory (plaintext in RAM, as before).
+local function loadBase(path)
+	local data = loadJson(path)
+	if not data then return false end
+	return mapPasswords(deepCopy(data), decField)
+end
+
+-- Save the base with passwords encrypted (on a copy; in-memory data stays plain).
+local function saveBase(data, path)
+	return saveJson(mapPasswords(deepCopy(data), encField), path)
+end
+
+-- True if any password still looks encrypted after a load+decrypt, i.e. the
+-- decrypt failed (wrong/lost key) — used to detect an unreadable base.
+local function hasEncryptedRemnant(data)
+	if type(data) ~= 'table' then return false end
+	for _, acc in pairs(data) do
+		if type(acc) == 'table' and type(acc[5]) == 'table' then
+			for _, e in pairs(acc[5]) do
+				if type(e) == 'table' and type(e.text) == 'string' and e.text:match('^AES1:') then return true end
+			end
+		end
+	end
+	return false
+end
+
+-- One-time move of the old plaintext config files into the secure AppData home.
+-- (Directories are created by the caller before the key is set up.)
+local function migrateStorage()
+	-- settings: non-sensitive, plain move
+	if not doesFileExist(settingsFile) and doesFileExist(oldSettingsFile) then
+		local d = loadJson(oldSettingsFile)
+		if d then saveJson(d, settingsFile); os.remove(oldSettingsFile) end
+	end
+
+	-- accounts: write the old plaintext base back at the new path, and only retire
+	-- the plaintext original once the new copy loads AND decrypts cleanly.
+	if not doesFileExist(accountsFile) and doesFileExist(oldAccountsFile) then
+		local d = loadJson(oldAccountsFile)
+		if type(d) == 'table' and saveBase(d, accountsFile) then
+			local check = loadBase(accountsFile)
+			if type(check) == 'table' and not hasEncryptedRemnant(check) then
+				os.rename(oldAccountsFile, oldAccountsFile .. '.bak')
+				print('[autologin] Migrated saved accounts to AppData' .. (cryptoReady and ' and encrypted passwords.' or ' (encryption unavailable; stored as plaintext).'))
+			else
+				print('[autologin] WARNING: migrated base failed its decrypt check; keeping original at ' .. oldAccountsFile)
+			end
+		end
+	end
+end
+
 function main()
     if not isSampLoaded() then return end
 
     while not isSampAvailable() do wait(100) end
 
-	createDirectory(configPath)
+	-- Secure storage: create dirs FIRST (the key write needs keyDir to exist),
+	-- set up the key, migrate any old plaintext base, then load.
+	createDirectory(appDataDir)
+	createDirectory(keyDir)
+	local keyOk = loadOrCreateDataKey()
+	cryptoReady = keyOk and cryptoSelfTest()
+	if not cryptoReady then
+		print('[autologin] WARNING: encryption unavailable this session; passwords will be stored WITHOUT encryption.')
+	end
+	migrateStorage()
 
 	if doesFileExist(settingsFile) then
 		local data = loadJson(settingsFile)
@@ -54,19 +257,33 @@ function main()
 	end
 
 	if doesFileExist(accountsFile) then
-		local data = loadJson(accountsFile)
-		if data then
-			tAccData = deepCopy(data)
+		local data = loadBase(accountsFile)
+		if type(data) == 'table' and not hasEncryptedRemnant(data) then
+			tAccData = data
+		else
+			-- Encrypted base can't be decrypted with the current key (lost key, or a
+			-- changed USER_SECRET / machine). Recover plaintext from the original/.bak,
+			-- discard the mismatched key, generate a fresh one, and re-encrypt.
+			local src = doesFileExist(oldAccountsFile) and oldAccountsFile or (oldAccountsFile .. '.bak')
+			local plain = doesFileExist(src) and loadJson(src) or nil
+			if type(plain) == 'table' then
+				os.remove(keyFile)
+				dataKey = nil
+				cryptoReady = loadOrCreateDataKey() and cryptoSelfTest()
+				tAccData = plain
+				saveBase(tAccData, accountsFile)
+				print('[autologin] Re-keyed and recovered accounts from ' .. src .. '.')
+			elseif type(data) == 'table' then
+				tAccData = data -- unreadable and no backup; send-guard will warn per login
+			end
 		end
 	else
-		saveJson(tAccData, accountsFile)
+		saveBase(tAccData, accountsFile)
 	end
 
 	sampRegisterChatCommand("accman", function()
 		window[0] = not window[0]
 		if window[0] then
-			--framePool.HideCursor = false
-
 			pageId = 0
 			editAcc = false
 			selectAcc = -1
@@ -162,7 +379,7 @@ function onScriptTerminate(scr, quitGame)
 			tAccData[activeAccIndex][4] = (tAccData[activeAccIndex][4] or 0) + (os.time() - sessionTime)
 		end
 		saveJson(tSetData, settingsFile)
-		saveJson(tAccData, accountsFile)
+		saveBase(tAccData, accountsFile)
 	end
 end
 
@@ -175,7 +392,13 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 			if dialog > -1 then
 				lua_thread.create(function() -- Zhao made me add a delay ages ago because you can login way too fast
 					wait(tSetData.delay)
-					sampSendDialogResponse(dialogid, 1, 0, tostring(tAccData[acc][5][dialog].text))
+					local pw = tAccData[acc][5][dialog].text
+					if type(pw) == 'string' and pw:find('^AES1:') then
+						-- decryption failed (key/base mismatch): never send ciphertext to the server
+						sampAddChatMessage('[autologin] Could not decrypt the saved password (key/base mismatch). Not sending it - re-save the password, or restore config\\account.base.bak.', 0xFF4747)
+						return
+					end
+					sampSendDialogResponse(dialogid, 1, 0, tostring(pw))
 				end)
 				return false
 			else
@@ -460,13 +683,17 @@ function(self)
 						imgui.Selectable(tostring(v.id), false, imgui.SelectableFlags.SpanAllColumns)
 						if imgui.BeginPopupContextItem() then
 							if imgui.Button(u8("Copy password"), imgui.ImVec2(150, 0)) then
-								setClipboardText(v.text)
+								if type(v.text) == 'string' and v.text:find('^AES1:') then
+									sampAddChatMessage('[autologin] That password could not be decrypted; nothing copied.', 0xFF4747)
+								else
+									setClipboardText(v.text)
+								end
 								imgui.CloseCurrentPopup()
 							end
 							if imgui.Button(u8("To remove the password"), imgui.ImVec2(150, 0)) then
 								table.remove(tAccData[selectAcc][5], k)
 								imgui.CloseCurrentPopup()
-								saveJson(tAccData, accountsFile)
+								saveBase(tAccData, accountsFile)
 							end
 							imgui.EndPopup()
 						end
@@ -489,7 +716,7 @@ function(self)
 					tAccData[selectAcc][1] = u8(str(editData.nick))
 					tAccData[selectAcc][2] = u8(str(editData.server))
 					editAcc = false
-					saveJson(tAccData, accountsFile)
+					saveBase(tAccData, accountsFile)
 				end
 				if imgui.Button(u8("Cancel"), imgui.ImVec2(215, 0)) then
 					editAcc = false
@@ -511,7 +738,7 @@ function(self)
 			if imgui.Button(u8("Delete all data"), imgui.ImVec2(215, 0)) then
 				table.remove(tAccData, selectAcc)
 				selectAcc = -1
-				saveJson(tAccData, accountsFile)
+				saveBase(tAccData, accountsFile)
 			end
 			if imgui.Button(u8("Exit"), imgui.ImVec2(215, 0)) then 
 				selectAcc = -1 
@@ -556,7 +783,7 @@ function(self)
 					end
 				end
 				selectAcc = -1
-				saveJson(tAccData, accountsFile)
+				saveBase(tAccData, accountsFile)
 			end
 			if imgui.Button(u8("Exit##2"), imgui.ImVec2(215, 0)) then 
 				selectAcc = -1 
