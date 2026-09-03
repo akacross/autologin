@@ -70,7 +70,7 @@ local SCRIPT_SECRET = 'autologin::akacross::v1' -- versioning salt; leave as-is
 -- knowing this value. Change it to anything unique and keep it private.
 -- (Changing it later re-locks existing data; autologin will re-key from your
 -- config\account.base.bak automatically, or you re-enter passwords once.)
-local USER_SECRET   = 'YOURMOMNIGGA2272'
+local USER_SECRET   = 'change-me-to-your-own-secret'
 local dataKey       = nil   -- raw AES key, in memory only
 local cryptoReady   = false -- set true by the self-test once AES round-trips
 
