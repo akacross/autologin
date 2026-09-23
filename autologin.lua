@@ -1,6 +1,6 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.3.0")
+script_version("0.3.1")
 script_url("http://akacross.net/")
 
 -- SAMP-API layer. Two ways to get it, checked in order:
@@ -26,7 +26,7 @@ end
 
 require "moonloader"
 local ffi = require 'ffi'
-local imgui = require 'mimgui'
+local imgui = require 'akacross.mimgui'
 local encoding = require 'encoding'
 local sampev = require 'lib.samp.events'
 
@@ -70,7 +70,7 @@ local SCRIPT_SECRET = 'autologin::akacross::v1' -- versioning salt; leave as-is
 -- knowing this value. Change it to anything unique and keep it private.
 -- (Changing it later re-locks existing data; autologin will re-key from your
 -- config\account.base.bak automatically, or you re-enter passwords once.)
-local USER_SECRET   = 'change-me-to-your-own-secret'
+local USER_SECRET   = 'YOURMOMNIGGA2272'
 local dataKey       = nil   -- raw AES key, in memory only
 local cryptoReady   = false -- set true by the self-test once AES round-trips
 
@@ -111,6 +111,7 @@ end
 local styleM  = optionalModule('akacross.style')
 local windowM = optionalModule('akacross.window')
 local scaleM  = optionalModule('akacross.scale')
+local notification = optionalModule('akacross.notifications')
 
 --[[
     THE MENU NEEDS THE SHARED RUNTIME; THE REST OF THE SCRIPT DOES NOT.
@@ -163,7 +164,30 @@ local NO_BG      = imgui.ImVec4(0, 0, 0, 0)
 -- Design size; the registry's sizer scales it and clamps it to the screen.
 local WINDOW_W, WINDOW_H = 700, 500
 
-local new, str, sizeof, copy = imgui.new, ffi.string, ffi.sizeof, ffi.copy
+local new, str, sizeof = imgui.new, ffi.string, ffi.sizeof
+
+--[[
+    A Lua string into a fixed char buffer. This mirrors setBuffer in
+    akacross.functions rather than requiring it: autologin is written to stay
+    loadable with lib/akacross missing entirely (see optionalModule above), and
+    the account manager's two edit fields are not worth a hard dependency.
+
+    What it replaced was `copy(editData.nick, "", sizeof(editData.nick))` -
+    ffi.copy with a STRING source copies the requested count FROM THE STRING,
+    so that asked for 128 bytes out of a 1-byte one. Zeroing first and copying
+    at most size - 1 keeps the read inside `text`, the write inside `buf`, and
+    the result NUL-terminated.
+]]
+local function setBuffer(buf, text)
+    local size = sizeof(buf)
+    ffi.fill(buf, size, 0)
+    text = text ~= nil and tostring(text) or ''
+    local n = #text
+    if n > size - 1 then n = size - 1 end
+    if n > 0 then ffi.copy(buf, text, n) end
+    return buf
+end
+
 local ped, h = playerPed, playerHandle
 
 local tSetData = {hidepass = true, delay = 500}
@@ -557,7 +581,7 @@ function sampev.onSendDialogResponse(dialogid, button, list, text)
 end
 
 --[[
-    Escape closes the top open window, and akacross.window arbitrates that across
+    Escape closes the focused window, and akacross.window arbitrates that across
     every script using it - which is why this delegates instead of repeating the
     rule. The hand-rolled version here swallowed the press and closed on the
     release, which is the same rule, but only ever knew about THIS window.
@@ -611,7 +635,7 @@ local PAGES = {
 ]]
 local TAB_SET_SELECTED = 2
 do
-	local ok, lib = pcall(function() return require('mimgui.imgui').lib end)
+	local ok, lib = pcall(function() return require('akacross.mimgui').lib end)
 	if ok and lib then
 		local okFlag, value = pcall(function() return lib.ImGuiTabItemFlags_SetSelected end)
 		if okFlag and type(value) == 'number' then TAB_SET_SELECTED = value end
@@ -882,8 +906,8 @@ local function drawAccman()
 			end
 			if imgui.Button(u8("Change data"), L.btn) then
 				editAcc = not editAcc
-				copy(editData.nick, editAcc and data[1] or "", sizeof(editData.nick))
-				copy(editData.server, editAcc and data[2] or "", sizeof(editData.server))
+				setBuffer(editData.nick, editAcc and data[1] or "")
+				setBuffer(editData.server, editAcc and data[2] or "")
 			end
 			if imgui.Button(u8("Delete all data"), L.btn) then
 				table.remove(tAccData, selectAcc)
@@ -1004,6 +1028,7 @@ if menuAvailable then
 		dragging = new.bool(true),
 		titlebarHeight = new.int(30),
 		overlay = new.bool(false),
+		role = windowM.ROLE_WINDOW,
 		allowCursor = new.bool(true),
 		sizer = function(size)
 			size.x = scaleM.i(WINDOW_W)
@@ -1025,7 +1050,9 @@ if menuAvailable then
 		local res = imgui.GetIO().DisplaySize
 		screenRes.x, screenRes.y = res.x, res.y
 		mousePos.x, mousePos.y = getCursorPos()
+		if notification then notification.RenderNotifications() end
 		windows:render()
+		if notification then notification.RenderModalNotifications() end
 	end)
 else
 	print('[autologin] lib/akacross is incomplete - the account manager is '
@@ -1053,6 +1080,7 @@ if cursorM and accmanFrame then
 		log = function(msg) print(msg) end
 	})
 	cursorM.attach(accmanFrame)
+	if notification then notification.AttachCursor(cursorM, 'autologin') end
 	cursorM.register('autologin:accman', {
 		condition = function() return window[0] end,
 		cursor = true,
