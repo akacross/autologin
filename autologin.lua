@@ -1,6 +1,6 @@
 script_name("autologin")
 script_author("akacross")
-script_version("0.3.1")
+script_version("0.3.2")
 script_url("http://akacross.net/")
 
 -- SAMP-API layer. Two ways to get it, checked in order:
@@ -18,8 +18,8 @@ if not isSampfuncsLoaded() then
         pcall(require, 'sflua')
     end)
     if not ok then
-        print(("[autobind] SAMP compatibility libraries (RakLua/SF.lua/sampapi) are missing or broken: %s"):format(tostring(err)))
-        print("[autobind] Install them, or run with SAMPFUNCS.asi + CLEO.asi. Script cannot continue.")
+        print(("[autologin] SAMP compatibility libraries (RakLua/SF.lua/sampapi) are missing or broken: %s"):format(tostring(err)))
+        print("[autologin] Install them, or run with SAMPFUNCS.asi + CLEO.asi. Script cannot continue.")
         return
     end
 end
@@ -74,6 +74,18 @@ local USER_SECRET   = 'YOURMOMNIGGA2272'
 local dataKey       = nil   -- raw AES key, in memory only
 local cryptoReady   = false -- set true by the self-test once AES round-trips
 
+-- The script's logger (akacross.log), soft-required like everything below:
+-- warnings to moonloader.log, info and above to logs\akacross.log as well.
+-- Without lib/akacross, what used to be printed still is.
+local logM; do
+	local ok, m = pcall(require, 'akacross.log')
+	if ok and type(m) == 'table' and m.setup then logM = m end
+end
+local log = logM and logM.setup{name = 'autologin'} or nil
+local function logLine(level, message)
+	if log then log[level]('%s', message) else print('[autologin] ' .. message) end
+end
+
 -- Shared cursor/input/player-lock owner (same file autobind uses). autologin
 -- must stay loadable on its own, so a missing lib degrades to mimgui's old
 -- always-on-cursor behaviour instead of failing the script.
@@ -82,7 +94,7 @@ local cursorM; do
 	if ok and type(m) == 'table' then
 		cursorM = m
 	else
-		print('[autologin] akacross.cursor not available (' .. tostring(m) .. '); falling back to unmanaged cursor.')
+		logLine('warn', 'akacross.cursor not available (' .. tostring(m) .. '); falling back to unmanaged cursor.')
 	end
 end
 
@@ -252,7 +264,7 @@ local function loadOrCreateDataKey()
 	if not ok or not key then return false end
 	local w = io.open(keyFile, 'wb')
 	if not w then
-		print('[autologin] WARNING: could not open key file for writing at ' .. keyFile .. ' - encryption disabled this session.')
+		logLine('warn', 'could not open key file for writing at ' .. keyFile .. ' - encryption disabled this session.')
 		return false
 	end
 	w:write(crypto.base64_encode(xorStream(key, mk))); w:close()
@@ -260,7 +272,7 @@ local function loadOrCreateDataKey()
 	local back = vf and vf:read('*a') or nil
 	if vf then vf:close() end
 	if not back or #back == 0 then
-		print('[autologin] WARNING: key file did not persist at ' .. keyFile .. ' - encryption disabled this session.')
+		logLine('warn', 'key file did not persist at ' .. keyFile .. ' - encryption disabled this session.')
 		return false
 	end
 	dataKey = key
@@ -357,9 +369,9 @@ local function migrateStorage()
 			local check = loadBase(accountsFile)
 			if type(check) == 'table' and not hasEncryptedRemnant(check) then
 				os.rename(oldAccountsFile, oldAccountsFile .. '.bak')
-				print('[autologin] Migrated saved accounts to AppData' .. (cryptoReady and ' and encrypted passwords.' or ' (encryption unavailable; stored as plaintext).'))
+				logLine('info', 'Migrated saved accounts to AppData' .. (cryptoReady and ' and encrypted passwords.' or ' (encryption unavailable; stored as plaintext).'))
 			else
-				print('[autologin] WARNING: migrated base failed its decrypt check; keeping original at ' .. oldAccountsFile)
+				logLine('warn', 'migrated base failed its decrypt check; keeping original at ' .. oldAccountsFile)
 			end
 		end
 	end
@@ -379,7 +391,7 @@ function main()
 	local keyOk = loadOrCreateDataKey()
 	cryptoReady = keyOk and cryptoSelfTest()
 	if not cryptoReady then
-		print('[autologin] WARNING: encryption unavailable this session; passwords will be stored WITHOUT encryption.')
+		logLine('warn', 'encryption unavailable this session; passwords will be stored WITHOUT encryption.')
 	end
 	migrateStorage()
 
@@ -408,7 +420,7 @@ function main()
 				cryptoReady = loadOrCreateDataKey() and cryptoSelfTest()
 				tAccData = plain
 				saveBase(tAccData, accountsFile)
-				print('[autologin] Re-keyed and recovered accounts from ' .. src .. '.')
+				logLine('info', 'Re-keyed and recovered accounts from ' .. src .. '.')
 			elseif type(data) == 'table' then
 				tAccData = data -- unreadable and no backup; send-guard will warn per login
 			end
@@ -417,7 +429,15 @@ function main()
 		saveBase(tAccData, accountsFile)
 	end
 
-	sampRegisterChatCommand("accman", function()
+	sampRegisterChatCommand("accman", function(params)
+		-- `/accman log [level|area]`: what autologin shows in chat (akacross.log).
+		-- Before the menu check: logging works without the account manager.
+		local logArgs = params and params:match('^%s*[Ll][Oo][Gg]%f[%A]%s*(.-)%s*$')
+		if logArgs then
+			if log then log.reply(logArgs, '/accman log')
+			else sampAddChatMessage('[autologin] logging needs lib/akacross/log.lua.', 0xFFAA00) end
+			return
+		end
 		if not menuAvailable then
 			sampAddChatMessage('[autologin] the account manager needs lib/akacross '
 				.. '(style, window, scale) - logins still work without it.', 0xFFAA00)
@@ -1039,7 +1059,7 @@ if menuAvailable then
 		-- an error mid-draw must not skip the End the registry pairs for us.
 		draw = function()
 			local ok, err = pcall(drawAccman)
-			if not ok then print('[autologin] accman draw error: ' .. tostring(err)) end
+			if not ok then logLine('error', 'accman draw error: ' .. tostring(err)) end
 		end,
 	})
 
@@ -1055,7 +1075,7 @@ if menuAvailable then
 		if notification then notification.RenderModalNotifications() end
 	end)
 else
-	print('[autologin] lib/akacross is incomplete - the account manager is '
+	logLine('warn', 'lib/akacross is incomplete - the account manager is '
 		.. 'unavailable; logins still work. /accman will say so.')
 end
 
@@ -1077,7 +1097,7 @@ end
 if cursorM and accmanFrame then
 	cursorM.setup({
 		guards = { spawned = false, playing = false },
-		log = function(msg) print(msg) end
+		log = log and log.scope('cursor').line or print
 	})
 	cursorM.attach(accmanFrame)
 	if notification then notification.AttachCursor(cursorM, 'autologin') end
