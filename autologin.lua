@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.3")
+script_version("0.3.4")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/autologin")
 
@@ -334,6 +334,13 @@ local tSetData = {hidepass = true, delay = 500, uiScale = new.float[1](1.0)}
 -- The in-game changelog (META-4), newest first: /accman version and the
 -- "updated to" notice read it. Player-facing lines only.
 local CHANGELOG = {
+    ["0.3.4"] = {
+        "Logs in on open.mp servers: the password is sent the way the game sends it, which open.mp requires; it used to be ignored there and the login dialog never closed.",
+        "Saving a password on the Save tab replaces the one already saved for that dialog; it used to keep the old one and ignore the save.",
+        "A saved password the server refuses is no longer sent again and again behind a hidden dialog: the dialog stays up for you to type, and Save then replaces it.",
+        "logs/akacross.log says why each login dialog was or was not answered (name, server, dialog id).",
+        "/accman version shows this list.",
+    },
     ["0.3.3"] = {
         "Never types your password into the change-password dialog (dialog 5): an input-box version of it used to be answered.",
         "A missing or damaged file is repaired from this version's own copy, never a newer one.",
@@ -374,6 +381,8 @@ local selectAcc = -1
 local sessionTime = 0
 local activeAccIndex = -1
 local currNick = ""
+-- This connection's answered login dialogs (accounts.nextAnswer); a new table on join.
+local loginSession = {}
 local loginDelay = new.int(500)
 local dialogData = {check = false, id = -1, title = ''}
 local dialogResponses = {}
@@ -616,6 +625,7 @@ end
 
 function sampev.onSendClientJoin()
 	currNick = ""
+	loginSession = {}
 end
 
 function getNick()
@@ -682,35 +692,67 @@ function onScriptTerminate(scr, quitGame)
 	saveBase(tAccData, accountsFile)
 end
 
+--[[
+    Why a login dialog was or was not answered, one line in logs\akacross.log.
+    An answer needs the nickname, the server address and the dialog id to match
+    what was saved, and a miss on any of them used to be silent: the dialog just
+    stayed up. Never the password.
+]]
+local function logLoginDialog(dialogid, style, acc, outcome)
+	local ip, port = sampGetCurrentServerAddress()
+	local who = ('%s @ %s:%s'):format(tostring(getNick()), tostring(ip), tostring(port))
+	if acc == -1 then
+		outcome = 'no saved account for that name on that server'
+	elseif outcome == nil then
+		local ids = {}
+		for _, entry in pairs(tAccData[acc][5] or {}) do ids[#ids + 1] = tostring(entry.id) end
+		outcome = 'the account has saved answers only for dialog ' .. (#ids > 0 and table.concat(ids, ', ') or '(none)')
+	end
+	log.info('login dialog %d (style %d) as %s: %s', dialogid, style, who, outcome)
+end
+
 function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 	if accountsM.isLoginDialog(style, dialogid) then   -- an input or password box, never change-password (5)
 		local acc = getAcc()
-		local bool = false
-		if acc > -1 then
-			local dialog = findDialog(acc, dialogid)
-			if dialog > -1 then
-				lua_thread.create(function() -- Zhao made me add a delay ages ago because you can login way too fast
-					wait(tSetData.delay)
-					local pw = tAccData[acc][5][dialog].text
-					if accountsM.isCiphertext(pw) then
-						-- decryption failed (key/base mismatch): never send ciphertext to the server
-						sampAddChatMessage('[autologin] Could not decrypt the saved password (key/base mismatch). Not sending it - re-save the password, or restore config\\account.base.bak.', 0xFF4747)
-						return
-					end
-					sampSendDialogResponse(dialogid, 1, 0, tostring(pw))
-				end)
-				return false
+		local dialog = acc > -1 and findDialog(acc, dialogid) or -1
+		local pw, outcome
+		if dialog > -1 then
+			local saved = tAccData[acc][5][dialog].text
+			if accountsM.isCiphertext(saved) then
+				-- decryption failed (key/base mismatch): never send ciphertext to the server
+				outcome = 'the saved password could not be decrypted - left to the player'
+				sampAddChatMessage('[autologin] Could not decrypt the saved password (key/base mismatch). Not sending it - type it, then /accman > Save replaces it.', 0xFF4747)
 			else
-				bool = true
+				local step = accountsM.nextAnswer(loginSession, dialogid)
+				-- shown again while the answer is still on its way: that answer covers it
+				if step == 'pending' then return false end
+				if step == 'answer' then
+					pw = saved
+					outcome = ('answering in %d ms'):format(tSetData.delay)
+				else
+					outcome = 'shown again after the saved answer was sent, so it was refused - left to the player'
+					sampAddChatMessage('[autologin] The server asked again, so it refused the saved password. Type it, then /accman > Save replaces the saved one.', 0xFFAA00)
+				end
 			end
-		else
-			bool = true
 		end
-		if bool then
-			dialogData.check = true
-			dialogData.id = dialogid
-			dialogData.title = title
+		logLoginDialog(dialogid, style, acc, outcome)
+		if pw then
+			local session = loginSession
+			lua_thread.create(function() -- Zhao made me add a delay ages ago because you can login way too fast
+				wait(tSetData.delay)
+				if session ~= loginSession then return end   -- reconnected meanwhile: not this server's dialog
+				accountsM.answerSent(session, dialogid)
+				-- List item -1, as the client itself sends for an input or password
+				-- box: open.mp drops any other value without a word (the old 0 left
+				-- the dialog unanswered there), SA-MP ignores the field.
+				sampSendDialogResponse(dialogid, 1, -1, tostring(pw))
+			end)
+			return false
 		end
+		-- not answered: whatever the player types lands on the Save tab
+		dialogData.check = true
+		dialogData.id = dialogid
+		dialogData.title = title
 	else
 		dialogData.check = false
 		dialogData.id = -1
@@ -1092,40 +1134,11 @@ local function drawAccman()
 			-- printf, and the text carries a nickname and a server address
 			imgui.TextWrapped("%s", text)
 			if imgui.Button(u8("Save password"), L.btn) then
-				local id = findAcc(data.nick, data.ip)
-				if data.id == 5 then
-					-- Change password: replace or add dialog with id 2
-					if id > -1 then
-						local replaced = false
-						for _, entry in ipairs(tAccData[id][5]) do
-							if entry.id == 2 then
-								entry.text = data.text
-								replaced = true
-								break
-							end
-						end
-						if not replaced then
-							table.insert(tAccData[id][5], {id = 2, text = data.text})
-						end
-					end
-				else
-					if id > -1 then
-						local dId = findDialog(id, data.id)
-						if dId == -1 then 
-							table.insert(tAccData[id][5], {id = data.id, text = data.text}) 
-						end
-					else
-						table.insert(tAccData, {
-							data.nick,
-							data.ip,
-							os.date("%d.%m.%Y %H:%M:%S"),
-							0,
-							{
-								{ id = data.id, text = data.text }
-							}
-						})
-					end
-				end
+				-- Replaces an answer already saved for this dialog (a refused or
+				-- changed password); the old code ignored the Save. Dialog 5
+				-- (change password) is never captured, so it has no branch here.
+				local _, how = accountsM.saveAnswer(tAccData, data.nick, data.ip, data.id, data.text, os.date("%d.%m.%Y %H:%M:%S"))
+				log.info('saved the answer to dialog %d for %s @ %s (%s)', data.id, tostring(data.nick), tostring(data.ip), how)
 				selectAcc = -1
 				saveBase(tAccData, accountsFile)
 			end

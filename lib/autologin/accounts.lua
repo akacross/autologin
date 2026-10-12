@@ -10,7 +10,7 @@
     and the flow run under plain luajit with a stand-in.
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }  -- 0.1.1: saveAnswer replaces a saved answer; nextAnswer/answerSent
 
 local bit = require('bit')
 
@@ -99,6 +99,55 @@ function M.findDialog(acc, dialogId)
         if v.id == dialogId then return k end
     end
     return -1
+end
+
+--[[
+    Store a captured answer (the Save tab): replace the account's answer for
+    that dialog, add one, or add the account. Replacing is what makes a wrong
+    or changed password fixable - the old code kept the first answer saved for
+    a dialog and ignored every later Save of it.
+    -> account index, 'replaced' | 'added' | 'new'
+]]
+function M.saveAnswer(data, nick, address, dialogId, text, stamp)
+    local acc = M.findAcc(data, nick, address)
+    if acc == -1 then
+        data[#data + 1] = {nick, address, stamp, 0, {{id = dialogId, text = text}}}
+        return #data, 'new'
+    end
+    if type(data[acc][5]) ~= 'table' then data[acc][5] = {} end
+    local answers = data[acc][5]
+    local k = M.findDialog(data[acc], dialogId)
+    if k > -1 then
+        answers[k].text = text
+        return acc, 'replaced'
+    end
+    answers[#answers + 1] = {id = dialogId, text = text}
+    return acc, 'added'
+end
+
+--[[
+    One connection's login answers, so a second show of a dialog is told apart
+    from the first. `session` is a table per connection (a new one on join):
+        'answer'   first show - answer it
+        'pending'  shown again before that answer went out (a duplicate show):
+                   the answer already on its way covers it
+        'refused'  shown again after the answer was sent: the server turned the
+                   saved answer down, so this one is left to the player - and
+                   stays theirs for the rest of the connection. Answering it
+                   again would hide the dialog and resend the same refused
+                   password until the server kicks.
+    answerSent(session, id) records that the answer went out.
+]]
+function M.nextAnswer(session, dialogId)
+    local state = session[dialogId]
+    if state == 'sent' then return 'refused' end
+    if state == 'pending' then return 'pending' end
+    session[dialogId] = 'pending'
+    return 'answer'
+end
+
+function M.answerSent(session, dialogId)
+    session[dialogId] = 'sent'
 end
 
 --[[
