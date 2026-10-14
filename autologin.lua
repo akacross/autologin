@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.4")
+script_version("0.3.5")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/autologin")
 
@@ -85,7 +85,7 @@ local DEPENDENCIES = {
 local OWN_FILES = {
     'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/hash.lua', 'akacross/imgui_funcs.lua',
     'akacross/log.lua', 'akacross/notifications.lua', 'akacross/overlay_client.lua',
-    'akacross/scale.lua', 'akacross/style.lua', 'akacross/window.lua',
+    'akacross/scale.lua', 'akacross/style.lua', 'akacross/window.lua', 'akacross/omp_browser.lua',
     'akacross/carbJsonConfig.lua', 'akacross/config.lua',
     'akacross/app.lua', 'akacross/font_atlas.lua', 'akacross/interface.lua',
     'akacross/hotkeys.lua', 'akacross/keybinds.lua',
@@ -334,6 +334,9 @@ local tSetData = {hidepass = true, delay = 500, uiScale = new.float[1](1.0)}
 -- The in-game changelog (META-4), newest first: /accman version and the
 -- "updated to" notice read it. Player-facing lines only.
 local CHANGELOG = {
+    ["0.3.5"] = {
+        "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
+    },
     ["0.3.4"] = {
         "Logs in on open.mp servers: the password is sent the way the game sends it, which open.mp requires; it used to be ignored there and the login dialog never closed.",
         "Saving a password on the Save tab replaces the one already saved for that dialog; it used to keep the old one and ignore the save.",
