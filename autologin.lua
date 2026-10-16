@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.5")
+script_version("0.3.6")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/autologin")
 
@@ -334,6 +334,9 @@ local tSetData = {hidepass = true, delay = 500, uiScale = new.float[1](1.0)}
 -- The in-game changelog (META-4), newest first: /accman version and the
 -- "updated to" notice read it. Player-facing lines only.
 local CHANGELOG = {
+    ["0.3.6"] = {
+        "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise.",
+    },
     ["0.3.5"] = {
         "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
     },
