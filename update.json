@@ -1,10 +1,10 @@
 {
-    "version": "0.3.6",
-    "lastversion": "0.3.5",
+    "version": "0.3.7",
+    "lastversion": "0.3.6",
     "updatedBy": "akacross",
-    "date": "10/16/26",
-    "time": "06:56",
-    "timestamp": 1792148198,
+    "date": "10/26/26",
+    "time": "17:37",
+    "timestamp": 1793050672,
     "modules": {
         "entry": "autologin.lua",
         "entrySha256": "9d5b188f5cf5e1b9dc4bcd2b49d574172db767f3398de27f8c51cd41b6d0de71",
