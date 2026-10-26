@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.6")
+script_version("0.3.7")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/autologin")
 
@@ -17,10 +17,8 @@ local MOD_ID        = 'autologin'
 local REPO_URL      = 'https://gitlab.com/akacross/autologin'
 local RELEASE_REF   = 'v' .. scriptVersion
 
--- Exit gate. Set true in onScriptTerminate so the OnFrame draw callback stops
--- before the D3D teardown. docs/CRASH_ANALYSIS.md step 0 (the #7/#8/#9 family):
--- the fault fires on a plain /q quit, drawing into a device that is being
--- released, so a renderer that keeps running through teardown is the exposure.
+-- Exit gate: set in onScriptTerminate so the OnFrame draw callback stops before
+-- the D3D teardown (docs/CRASH_ANALYSIS.md step 0).
 local terminating = false
 
 -- SAMP-API layer (BOOT-6). SAMPFUNCS.asi + CLEO.asi provide the SA-MP Lua API
@@ -43,16 +41,10 @@ end
 -- ---------------------------------------------------------------------------
 -- Dependencies
 -- ---------------------------------------------------------------------------
---[[
-    LOGINS FIRST: the required rows are what answering the login dialog needs
-    (the dialog handler, the account base and its window) plus the logger and
-    the config set every mod carries - both single files the bootstrap above
-    repairs. The account manager's UI half (akacross.app and what it drives) is
-    one all-or-nothing group of required = false rows: the bootstrap repairs a
-    stripped lib/, and whatever cannot be fetched costs the manager, never the
-    logins. crypto_lua is optional too: without it passwords stay in the
-    plaintext base.
-]]
+-- Logins first: the required rows are what answering the login dialog needs,
+-- plus the logger and the config set. The account manager's UI is one
+-- all-or-nothing group of required = false rows, so a missing file costs the
+-- manager, never the logins. Without crypto_lua passwords stay plaintext.
 local DEPENDENCIES = {
     {name = 'moonloader',             var = 'moonloader'},
     {name = 'ffi',                    var = 'ffi'},
@@ -78,119 +70,107 @@ local DEPENDENCIES = {
     {name = 'akacross.hotkeys',       var = 'hotkeysM'},   -- the bind set (UI-free; editor: akacross.keybinds)
 }
 
--- Self-heal list: every file of the release closure that is ours to serve,
--- fetched by deps when absent (lib/akacross/test/entry_check.lua checks it is
--- complete). Third-party libraries are not ours to redistribute and stay out.
--- Not DEPENDENCIES, whose order is the require sequence.
-local OWN_FILES = {
-    'akacross/cursor.lua', 'akacross/deps.lua', 'akacross/hash.lua', 'akacross/imgui_funcs.lua',
-    'akacross/log.lua', 'akacross/notifications.lua', 'akacross/overlay_client.lua',
-    'akacross/scale.lua', 'akacross/style.lua', 'akacross/window.lua', 'akacross/omp_browser.lua',
-    'akacross/carbJsonConfig.lua', 'akacross/config.lua',
-    'akacross/app.lua', 'akacross/font_atlas.lua', 'akacross/interface.lua',
-    'akacross/hotkeys.lua', 'akacross/keybinds.lua',
-    'akacross/update_ui.lua', 'akacross/updater.lua',
-    'akacross/commands.lua',
-    'akacross/perf.lua', 'akacross/perf_host.lua',   -- /perf, every mod at once
-    'autologin/accounts.lua',
-}
-
 -- ---------------------------------------------------------------------------
 -- Bootstrap (BOOT-2/3): the same bytes in every mod - only the identity locals
--- (MOD_ID, REPO_URL, RELEASE_REF), DEPENDENCIES and OWN_FILES above it differ.
+-- (MOD_ID, REPO_URL, RELEASE_REF) and DEPENDENCIES above it differ. All it can
+-- leave to the shared runtime is deps.boot (sync this release's manifest,
+-- repair, load); what stays here fetches lib/akacross/deps.lua itself when it
+-- is missing or too old to boot. Natives only: it repairs what it would import.
 -- lib/akacross/test/entry_check.lua fails any entry whose copy has drifted.
 -- ---------------------------------------------------------------------------
-
--- Pinned to THIS release's tag, never a branch. A repair restores the bytes the
--- installed version shipped; fetching a missing file from main would install
--- newer code nobody asked for, which is an update - and updates are offered,
--- never pushed.
-local LIB_URL = REPO_URL .. '/-/raw/' .. RELEASE_REF .. '/lib/'
-
--- Stage zero: fetch deps.lua itself when it is the file that is missing or too
--- old to run deps.prepare. Natives only - it repairs the thing it would import.
 local function bootstrapDeps()
-    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
-        return false
-    end
-    local path = getWorkingDirectory() .. '\\lib\\akacross\\deps.lua'
-    local probe = io.open(path, 'rb')
-    local text = probe and probe:read('*a') or ''
-    if probe then probe:close() end
-    if text:find('function deps.prepare', 1, true) then return false end
-    if #text > 0 then
-        -- an old copy is replaced at most once per version: a tag still
-        -- serving it must not be refetched every launch
-        local markerDir = getWorkingDirectory() .. '\\config\\' .. MOD_ID
-        local mf = io.open(markerDir .. '\\.depsboot', 'rb')
-        local seen = mf and mf:read('*a')
-        if mf then mf:close() end
-        if seen == scriptVersion then return false end
-        createDirectory(markerDir)
-        mf = io.open(markerDir .. '\\.depsboot', 'wb')
-        if mf then mf:write(scriptVersion); mf:close() end
-    end
+    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then return false end
+    local wd = getWorkingDirectory()
+    local path = wd .. '\\lib\\akacross\\deps.lua'
+    local f = io.open(path, 'rb')
+    local text = f and f:read('*a') or ''
+    if f then f:close() end
+    if text:find('function deps.boot', 1, true) then return false end
 
-    print('[' .. shortName:upper() .. '] lib/akacross/deps.lua is ' .. (#text > 0 and 'too old' or 'missing') .. ' - fetching it, then repairing the rest')
-    createDirectory(getWorkingDirectory() .. '\\lib')
-    createDirectory(getWorkingDirectory() .. '\\lib\\akacross')
-    local staging = path .. '.new'
-    os.remove(staging)
-    downloadUrlToFile(LIB_URL .. 'akacross/deps.lua', staging, function(_, status)
-        if status == 6 then
+    -- this release's manifest, for THIS version only: it names deps.lua's URL
+    -- (the shared runtime's tag the release was built with)
+    local function manifestAt(file)
+        local h = io.open(file, 'rb')
+        local chunk = h and loadstring(h:read('*a') or '')
+        if h then h:close() end
+        if not chunk then return nil end
+        local ok, m = pcall(setfenv(chunk, {}))
+        return ok and type(m) == 'table' and m.version == scriptVersion and type(m.files) == 'table' and m or nil
+    end
+    -- download, prove it, install, reload
+    local function fetch(url, target, proven)
+        local staging = target .. '.new'
+        createDirectory(target:match('^(.*)\\'))
+        os.remove(staging)
+        downloadUrlToFile(url, staging, function(_, status)
+            if status ~= 6 then return end
             lua_thread.create(function()
                 wait(750)   -- status 6 fires before the handle closes
-                if not loadfile(staging) then os.remove(staging) return end
-                os.remove(path)
-                if not os.rename(staging, path) then
+                if not proven(staging) then os.remove(staging) return end
+                os.remove(target)
+                if not os.rename(staging, target) then
                     -- Wine/Windows: rename fails while any handle is open
                     local src = io.open(staging, 'rb')
-                    local dst = src and io.open(path, 'wb')
+                    local dst = src and io.open(target, 'wb')
                     if dst then dst:write(src:read('*a')); dst:close() end
                     if src then src:close() end
                     os.remove(staging)
                 end
                 thisScriptRef:reload()
             end)
-        end
-    end)
+        end)
+    end
+
+    local say = '[' .. shortName:upper() .. '] lib/akacross/deps.lua is ' .. (#text > 0 and 'too old' or 'missing')
+    local manifestPath = wd .. '\\lib\\' .. MOD_ID .. '\\manifest.lua'
+    local m = manifestAt(manifestPath)
+    if not m then
+        print(say .. " - fetching this release's manifest to find it")
+        fetch(REPO_URL .. '/-/raw/' .. RELEASE_REF .. '/lib/' .. MOD_ID .. '/manifest.lua', manifestPath, manifestAt)
+        return true
+    end
+    local spec = m.files['akacross/deps.lua']
+    local url = type(spec) == 'table' and type(spec.url) == 'string' and spec.url:find('^https://') and spec.url
+    if not url then return false end
+    if #text > 0 then
+        -- an old copy is replaced at most once per version: a tag still
+        -- serving it must not be refetched every launch
+        local marker = wd .. '\\config\\' .. MOD_ID .. '\\.depsboot'
+        local mf = io.open(marker, 'rb')
+        local seen = mf and mf:read('*a')
+        if mf then mf:close() end
+        if seen == scriptVersion then return false end
+        createDirectory(wd .. '\\config\\' .. MOD_ID)
+        mf = io.open(marker, 'wb')
+        if mf then mf:write(scriptVersion); mf:close() end
+    end
+    print(say .. ' - fetching it, then repairing the rest')
+    fetch(url, path, function(file) return loadfile(file) ~= nil end)
     return true
 end
-
 if bootstrapDeps() then
     function main() wait(-1) end
     return
 end
 
--- Everything after stage zero is deps.prepare: sync against this release's
--- manifest (fetched once when absent), self-heal missing files, then load
--- DEPENDENCIES in order. `repairing` means a download is under way and the
--- script reloads when it lands, so this instance parks.
+-- deps.boot: sync against this release's manifest (fetched once when absent),
+-- repair what is missing, then load DEPENDENCIES in order. `repairing` means a
+-- download is under way and the script reloads when it lands, so this
+-- instance parks; a failed load has printed what is missing and installed a
+-- main() that repeats it in chat - a module cannot end the chunk that called it.
 local okDeps, deps = pcall(require, 'akacross.deps')
-if not (okDeps and type(deps) == 'table' and deps.prepare) then
+if not (okDeps and type(deps) == 'table' and deps.boot) then
     print('[' .. shortName:upper() .. '] cannot start - lib/akacross/deps.lua is unavailable')
     return
 end
-local modules, depReport, repairing = deps.prepare{
-    label        = shortName:upper(),
-    mod          = MOD_ID,
-    version      = scriptVersion,
-    manifestUrls = {   -- this version's manifest only; deps rejects any other version
-        LIB_URL .. MOD_ID .. '/manifest.lua',
-    },
-    files        = OWN_FILES,
-    baseUrl      = LIB_URL,
-    markerDir    = getWorkingDirectory() .. '\\config\\' .. MOD_ID,
-    reinstallUrl = REPO_URL .. '/-/releases',
-    reload       = function() thisScriptRef:reload() end,
-    dependencies = DEPENDENCIES,
+local modules, depReport, repairing = deps.boot{
+    mod = MOD_ID, repo = REPO_URL, ref = RELEASE_REF, version = scriptVersion,
+    label = shortName:upper(), script = thisScriptRef, dependencies = DEPENDENCIES,
 }
 if repairing then
     function main() wait(-1) end
     return
 end
--- deps.load has already printed what is missing and installed a main() that
--- repeats it in chat; a module cannot abort the chunk that required it.
 if not depReport.ok then return end
 
 local ffi          = modules.ffi
@@ -229,9 +209,8 @@ local oldConfigPath   = workingDir .. '\\config\\'
 local oldSettingsFile = oldConfigPath .. 'autologin.json'
 local oldAccountsFile = oldConfigPath .. 'account.base'
 
--- New locations: accounts + settings live in Roaming AppData; the AES key lives
--- in Local AppData, deliberately apart from the account base (a leaked base file
--- can't be decrypted without the key).
+-- Accounts and settings live in Roaming AppData; the AES key in Local AppData,
+-- apart from the base, so a leaked base can't be decrypted without it.
 local function secureDir(csidl)
 	local p = getFolderPath(csidl)
 	if not p or p == '' then p = workingDir .. '\\config' end -- fallback if AppData unavailable
@@ -254,36 +233,18 @@ local USER_SECRET   = 'YOURMOMNIGGA2272'
 local dataKey       = nil   -- raw AES key, in memory only
 local cryptoReady   = false -- set true by the self-test once AES round-trips
 
--- The script's logger (akacross.log): warnings to moonloader.log, info and
--- above to logs\akacross.log as well.
+-- akacross.log: warnings to moonloader.log, info and up to logs\akacross.log.
 local log = logM.setup{name = scriptName}
 local function logLine(level, message) log[level]('%s', message) end
 
--- autofps cyan #3ACFDE, the accent every mod in this folder opens on, and the
--- resting fill that goes with it. Both, because apply() gives them different
--- jobs: the bright one marks what is live, the dim one fills the large areas -
--- tabs, headers, hovers, borders, selection. With only the accent passed,
--- apply() uses it for both and the selected tab becomes a solid cyan bar with
--- the body text sitting on top of it.
+-- The accent pair: ACCENT marks what is live, ACCENT_DIM fills the large areas
+-- (tabs, headers, hovers, borders, selection).
 local ACCENT = {0x3A / 255, 0xCF / 255, 0xDE / 255}
 local ACCENT_DIM = {0x1C / 255, 0x6E / 255, 0x78 / 255}      -- the resting fill, #1C6E78
 
---[[
-    THE THREE PANEL COLOURS, AND WHY THEY ARE NOT THE THREE THIS FILE HAD.
-
-    The bar and the theme moved onto the shared runtime; the page bodies did
-    not, and they kept autologin's original GREEN - a #1E6549 highlight on the
-    row you are logged in as, a #288E6E "list is empty" chip, and a #0C3428
-    fill behind the detail panel. Nothing else in this folder is green, so the
-    one window a player opens next to autobind or hud announced itself as a
-    different program, under a title bar that said it was not.
-
-    They are derived from the two accents above rather than written as three
-    new literals, which is the same rule the rest of the family follows: change
-    the accent and these move with it. The detail panel is the title bar's own
-    #1A2029, slightly translucent, so the bar and the panel under it read as one
-    surface rather than two greys that nearly match.
-]]
+-- Panel colours derived from the accents, so they follow them; the detail
+-- panel is the title bar's #1A2029, slightly translucent, so the two read as
+-- one surface.
 local ROW_ACTIVE = imgui.ImVec4(ACCENT[1], ACCENT[2], ACCENT[3], 0.22)
 local CHIP_BG    = imgui.ImVec4(ACCENT_DIM[1], ACCENT_DIM[2], ACCENT_DIM[3], 0.35)
 local PANEL_BG   = imgui.ImVec4(0x1A / 255, 0x20 / 255, 0x29 / 255, 0.95)
@@ -294,18 +255,9 @@ local WINDOW_W, WINDOW_H = 700, 500
 
 local new, str, sizeof = imgui.new, ffi.string, ffi.sizeof
 
---[[
-    A Lua string into a fixed char buffer. This mirrors setBuffer in
-    akacross.functions rather than requiring it: autologin is written to stay
-    loadable with lib/akacross missing entirely (see DEPENDENCIES above), and
-    the account manager's two edit fields are not worth a hard dependency.
-
-    What it replaced was `copy(editData.nick, "", sizeof(editData.nick))` -
-    ffi.copy with a STRING source copies the requested count FROM THE STRING,
-    so that asked for 128 bytes out of a 1-byte one. Zeroing first and copying
-    at most size - 1 keeps the read inside `text`, the write inside `buf`, and
-    the result NUL-terminated.
-]]
+-- A Lua string into a fixed char buffer: zeroed, then at most size - 1 bytes,
+-- NUL-terminated (ffi.copy with a string source reads `count` bytes from it).
+-- Mirrors akacross.functions' setBuffer so autologin loads without lib/akacross.
 local function setBuffer(buf, text)
     local size = sizeof(buf)
     ffi.fill(buf, size, 0)
@@ -322,48 +274,13 @@ local ped, h = playerPed, playerHandle
 -- hold, which cjc loads into in place
 local tSetData = {hidepass = true, delay = 500, uiScale = new.float[1](1.0)}
 
---[[
-    The settings are a config set like every mod's - in autologin's AppData
-    folder, not config/, beside the account base it describes. The delay is
-    clamped to what the slider can set. account.base is NOT part of the set:
-    its passwords are encrypted on a copy as it is written (saveBase).
-]]
--- The release (akacross.updater): the offer-only update flow every mod shares -
--- the check, the offer, /accman update, the update window, the "updated from X"
--- notice. Its state is config/autologin/update.json; the UI half is akacross.update_ui.
--- The in-game changelog (META-4), newest first: /accman version and the
--- "updated to" notice read it. Player-facing lines only.
-local CHANGELOG = {
-    ["0.3.6"] = {
-        "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise.",
-    },
-    ["0.3.5"] = {
-        "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes.",
-    },
-    ["0.3.4"] = {
-        "Logs in on open.mp servers: the password is sent the way the game sends it, which open.mp requires; it used to be ignored there and the login dialog never closed.",
-        "Saving a password on the Save tab replaces the one already saved for that dialog; it used to keep the old one and ignore the save.",
-        "A saved password the server refuses is no longer sent again and again behind a hidden dialog: the dialog stays up for you to type, and Save then replaces it.",
-        "logs/akacross.log says why each login dialog was or was not answered (name, server, dialog id).",
-        "/accman version shows this list.",
-    },
-    ["0.3.3"] = {
-        "Never types your password into the change-password dialog (dialog 5): an input-box version of it used to be answered.",
-        "A missing or damaged file is repaired from this version's own copy, never a newer one.",
-        "The account file is written safely: the old copy is kept until the new one is complete.",
-        "The account manager opens centred.",
-        "An Interface tab with the UI scale every akacross mod shares.",
-        "A Menu key you can bind to open this window (unbound by default).",
-        "Updates are offered, never installed on their own: Interface tab > Updates shows what an update would download, and /accman update installs it. Checking at startup is off by default.",
-        "Menus and on-screen panels redraw only when something changes or you use them, which leaves more frames for the game; /perf shows what every akacross mod costs per frame.",
-        "A key you have just bound no longer fires on the same press that bound it.",
-        "Closing the game no longer releases graphics objects into a device that is shutting down (a crash on exit).",
-        "/accman version shows this list.",
-    },
-}
+-- The settings are a config set in autologin's AppData folder, beside the
+-- account base (which is not part of the set: saveBase encrypts a copy). The
+-- delay is clamped to the slider's range.
+-- The release (akacross.updater): check, offer, /accman update, the update
+-- window and notice. State in config/autologin/update.json.
 
 local release = updaterM.release{
-    changeLog = CHANGELOG,
     label = 'Autologin', mod = MOD_ID, repo = REPO_URL, version = scriptVersion,
     scriptPath = thisScriptRef.path, command = '/accman', log = log,
     say = function(t) sampAddChatMessage('[autologin] ' .. t, 0xFFAA00) end,
@@ -418,11 +335,9 @@ end
 local bindSet = hotkeysM.set{binds = Keybinds, menu = toggleManager, log = log}
 
 -- ===========================================================================
--- Secure password storage (AES-256 via crypto_lua)
--- Passwords are encrypted on disk and decrypted only in memory. The AES data
--- key is random per install, machine-wrapped (bound to this user + PC), and
--- kept in Local AppData separate from the base - so a leaked base file can't be
--- decrypted, and a leaked key file is useless on another system.
+-- Secure password storage (AES-256 via crypto_lua). Passwords are encrypted on
+-- disk, plain only in memory. The data key is random per install,
+-- machine-wrapped (this user + PC), and kept apart from the base.
 -- ===========================================================================
 
 -- The base format, the password fields and the lookups are autologin.accounts'
@@ -436,10 +351,9 @@ local function machineKey()
 	return crypto.sha256(user .. '|' .. host .. '|' .. USER_SECRET .. '|' .. SCRIPT_SECRET)
 end
 
--- Load the machine-wrapped data key, or generate + persist one on first run.
--- Returns true only if a usable key is loaded or freshly generated AND persisted.
--- We never keep a generated key we couldn't write back, so encryption is only
--- ever enabled when the key is safely on disk for next session.
+-- Loads the machine-wrapped data key, or generates and persists one. True only
+-- when a usable key is loaded or written to disk: a key we couldn't write back
+-- is never used.
 local function loadOrCreateDataKey()
 	if type(crypto) ~= 'table' or type(crypto.aes_generate_key) ~= 'function' then return false end
 	local mk = machineKey()
@@ -504,8 +418,8 @@ end
 -- do not belong together.
 local hasEncryptedRemnant = accountsM.hasEncryptedRemnant
 
--- One-time move of the old plaintext config files into the secure AppData home.
--- (Directories are created by the caller before the key is set up.)
+-- One-time move of the old plaintext config files into AppData (the caller
+-- creates the directories first).
 local function migrateStorage()
 	-- settings: non-sensitive, plain move
 	if not doesFileExist(settingsFile) and doesFileExist(oldSettingsFile) then
@@ -513,8 +427,7 @@ local function migrateStorage()
 		if d then saveJson(d, settingsFile); os.remove(oldSettingsFile) end
 	end
 
-	-- accounts: write the old plaintext base back at the new path, and only retire
-	-- the plaintext original once the new copy loads AND decrypts cleanly.
+	-- the plaintext original is retired only once the new copy loads and decrypts
 	if not doesFileExist(accountsFile) and doesFileExist(oldAccountsFile) then
 		local d = loadJson(oldAccountsFile)
 		if type(d) == 'table' and saveBase(d, accountsFile) then
@@ -536,10 +449,8 @@ function main()
 
     while not isSampAvailable() do wait(100) end
 
-	--sampSetGamestate(0)
 	
-	-- Secure storage: create dirs FIRST (the key write needs keyDir to exist),
-	-- set up the key, migrate any old plaintext base, then load.
+	-- dirs first (the key write needs keyDir), then the key, the migration, the load
 	createDirectory(appDataDir)
 	createDirectory(keyDir)
 	local keyOk = loadOrCreateDataKey()
@@ -549,8 +460,8 @@ function main()
 	end
 	migrateStorage()
 
-	-- <= 0.3.2 wrote autologin.json by hand (encodeJson), which cjc cannot
-	-- read: decode it once into the set's settings.json, keep it as .v1.bak.
+	-- <= 0.3.2's hand-written autologin.json: decoded once into settings.json,
+	-- kept as .v1.bak
 	local legacy = not doesFileExist(cfg:path('settings')) and doesFileExist(settingsFile) and loadJson(settingsFile)
 	release:register(cfg)   -- config/autologin/update.json
 	cfg:load()
@@ -578,9 +489,9 @@ function main()
 		if type(data) == 'table' and not hasEncryptedRemnant(data) then
 			tAccData = data
 		else
-			-- Encrypted base can't be decrypted with the current key (lost key, or a
-			-- changed USER_SECRET / machine). Recover plaintext from the original/.bak,
-			-- discard the mismatched key, generate a fresh one, and re-encrypt.
+			-- The base can't be decrypted with the current key (lost key, or a changed
+			-- USER_SECRET / machine): recover plaintext from the original/.bak, replace
+			-- the key, and re-encrypt.
 			local src = doesFileExist(oldAccountsFile) and oldAccountsFile or (oldAccountsFile .. '.bak')
 			local plain = doesFileExist(src) and loadJson(src) or nil
 			if type(plain) == 'table' then
@@ -599,8 +510,7 @@ function main()
 	end
 
 	cmdM.register("accman", function(params)
-		-- `/accman log [level|area]`: what autologin shows in chat (akacross.log).
-		-- Before the menu check: logging works without the account manager.
+		-- `/accman log [level|area]` works without the account manager
 		params = params or ''
 		local logArgs = params:match('^%s*[Ll][Oo][Gg]%f[%A]%s*(.-)%s*$')
 		if logArgs then log.reply(logArgs, '/accman log') return end
@@ -612,10 +522,9 @@ function main()
 	-- a config file the schema had to reset was backed up first; say where
 	for _, note in ipairs(cfg:notes()) do sampAddChatMessage('[autologin] ' .. note, 0xFFAA00) end
 
-	-- Keep the active account + session clock current while the game is alive,
-	-- so onScriptTerminate can bank the session time without any SAMP calls.
-	-- Every frame for the bind poll (a press lasts one); the account clock
-	-- keeps its one-second cadence.
+	-- Keeps the active account and session clock current while the game is
+	-- alive, so onScriptTerminate needs no SAMP calls. Every frame for the bind
+	-- poll; the account clock at one second.
 	local nextTick = 0
 	while true do
 		wait(0)
@@ -659,8 +568,7 @@ function findDialog(id, dialog) return accountsM.findDialog(tAccData[id], dialog
 function hidePass(password) return accountsM.hidePass(password, tSetData.hidepass) end
 
 -- Refreshes the cached active account and rolls the session clock forward.
--- Safe to call while the game is alive (it queries SAMP via getAcc); must
--- NOT be called from onScriptTerminate - see the note there.
+-- Queries SAMP (getAcc): never call it from onScriptTerminate.
 function updateAcc()
 	local acc = getAcc()
 	if acc > -1 and tAccData[acc] then
@@ -681,15 +589,11 @@ end
 
 function onScriptTerminate(scr, quitGame)
 	if scr ~= thisScriptRef then return end
-	-- Close the exit gate first: everything below can yield or fault,
-	-- and the renderer must not still be drawing while it does.
+	-- close the exit gate first: everything below can yield or fault
 	terminating = true
 	pcall(cmdM.release, quitGame)   -- our chat commands; none while the game quits
-	-- Bank the final slice of the session using ONLY cached state. The old
-	-- code called updateAcc() here, which queries SAMP (sampGetCurrentServerAddress
-	-- / sampGetPlayerNickname); on quit samp.dll is already tearing down, so
-	-- those reads hit freed memory and crashed (ACCESS_VIOLATION). Never touch
-	-- SAMP in a terminate handler.
+	-- Bank the final slice from cached state only: on quit samp.dll is tearing
+	-- down, and SAMP reads there hit freed memory (ACCESS_VIOLATION).
 	if activeAccIndex > -1 and sessionTime > 0 and tAccData[activeAccIndex] then
 		tAccData[activeAccIndex][3] = os.date("%d.%m.%Y %H:%M:%S")
 		tAccData[activeAccIndex][4] = (tAccData[activeAccIndex][4] or 0) + (os.time() - sessionTime)
@@ -698,12 +602,9 @@ function onScriptTerminate(scr, quitGame)
 	saveBase(tAccData, accountsFile)
 end
 
---[[
-    Why a login dialog was or was not answered, one line in logs\akacross.log.
-    An answer needs the nickname, the server address and the dialog id to match
-    what was saved, and a miss on any of them used to be silent: the dialog just
-    stayed up. Never the password.
-]]
+-- Why a login dialog was or wasn't answered, one line in logs\akacross.log: the
+-- nickname, server address and dialog id must match what was saved. Never the
+-- password.
 local function logLoginDialog(dialogid, style, acc, outcome)
 	local ip, port = sampGetCurrentServerAddress()
 	local who = ('%s @ %s:%s'):format(tostring(getNick()), tostring(ip), tostring(port))
@@ -744,13 +645,12 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 		logLoginDialog(dialogid, style, acc, outcome)
 		if pw then
 			local session = loginSession
-			lua_thread.create(function() -- Zhao made me add a delay ages ago because you can login way too fast
+			lua_thread.create(function() -- a delay: answering instantly logs in too fast
 				wait(tSetData.delay)
 				if session ~= loginSession then return end   -- reconnected meanwhile: not this server's dialog
 				accountsM.answerSent(session, dialogid)
-				-- List item -1, as the client itself sends for an input or password
-				-- box: open.mp drops any other value without a word (the old 0 left
-				-- the dialog unanswered there), SA-MP ignores the field.
+				-- list item -1, as the client sends for an input or password box:
+				-- open.mp drops any other value silently
 				sampSendDialogResponse(dialogid, 1, -1, tostring(pw))
 			end)
 			return false
@@ -783,41 +683,17 @@ function sampev.onSendDialogResponse(dialogid, button, list, text)
 	end
 end
 
---[[
-    Escape closes the focused window, and akacross.window arbitrates that across
-    every script using it - which is why this delegates instead of repeating the
-    rule. The hand-rolled version here swallowed the press and closed on the
-    release, which is the same rule, but only ever knew about THIS window.
-]]
+-- Escape closes the focused window, arbitrated across scripts by akacross.window.
 function onWindowMessage(msg, wparam, lparam)
-	-- An armed rebind takes the key first (Escape included: it cancels the
-	-- rebind rather than closing the menu).
+	-- an armed rebind takes the key first (Escape cancels the rebind)
 	if bindSet:message(msg, wparam) then return end
 	if menuAvailable then windowM.escapeKey(msg, wparam, lparam) end
 end
 
 
-
---[[
-    THE MENU BAR IS A TAB BAR NOW, and it had to become one.
-
-    ImGui positions a MenuBar itself, immediately under the title bar - or at
-    the very top of the window when NoTitleBar is set. The registry's bar is
-    NoTitleBar plus a strip painted on the draw list at those same coordinates,
-    so the two would occupy one rectangle: our fill over ImGui's menu-bar
-    background, its menu items drawn on top of our fill. There is no ordering
-    that makes those coexist.
-
-    A tab bar is a normal widget in the content area, so it sits below the
-    drawn bar with no argument about who owns the top of the window - and it is
-    what the other nine menus in this folder already use for exactly this job.
-
-    The BODIES ARE UNTOUCHED. This bar only moves `pageId`; the `if pageId == 0
-    ... elseif` chain below still draws the page, in the same order, with the
-    same locals. That is deliberate - the three pages hold account data and a
-    password field, and restructuring them is not what "move it onto the
-    registry" should mean.
-]]
+-- A tab bar, not a MenuBar: ImGui puts a MenuBar exactly where the registry
+-- paints its title bar, and the two can't coexist. The tabs only move
+-- `pageId`; the page chain below draws the page.
 local PAGES = {
 	{id = 0, label = 'Accounts'},
 	{id = 1, label = 'Save'},
@@ -837,15 +713,9 @@ local INTERFACE_OPTS = {
 	extras = function() bindSet:render() end,
 }
 
---[[
-    ImGuiTabItemFlags_SetSelected, so /accman can still land on Accounts.
-
-    The command resets pageId to 0, which under the MenuBar WAS the selection.
-    A tab bar owns its own selection instead, so an outside write becomes a
-    REQUEST honoured for one frame. Read off the enum where this mimgui exposes
-    it, with the literal as the fallback: a wrong value here would silently pin
-    the window to one page. Same shape autobind's settings tabs use.
-]]
+-- ImGuiTabItemFlags_SetSelected, so /accman can still land on Accounts: an
+-- outside write to pageId is a request honoured for one frame. The literal is
+-- the fallback where mimgui doesn't expose the enum.
 local TAB_SET_SELECTED = 2
 do
 	local ok, lib = pcall(function() return require('akacross.mimgui').lib end)
@@ -857,22 +727,8 @@ end
 
 local pendingPage, lastDrawnPage = nil, nil
 
---[[
-    THE PAGE LAYOUT, IN SCALED PIXELS.
-
-    Every number below used to sit inline as a bare literal: the column widths,
-    the detail panel's corner and size, the button width, the empty-list chip.
-    The WINDOW has always been scaled - the registry's sizer is scaleM.i(700) by
-    scaleM.i(500) - so above 1080p the frame grew and its contents did not. The
-    detail panel is the visible half of that: pinned at (451, 44) with a size of
-    247x448, it is exactly the right-hand column of a 700x500 window and a small
-    box adrift in the top-left corner of anything larger.
-
-    Built once and rebuilt on a scale change rather than computed per frame,
-    which also stops the eight identical ImVec2(215, 0) button sizes from being
-    eight fresh allocations on every frame the window is open.
-
-]]
+-- Page layout in scaled pixels, built once and rebuilt on a scale change (the
+-- window is scaleM.i(700) x scaleM.i(500), so its contents must scale with it).
 local L = {}
 local function buildLayout()
 	local f, i = scaleM.f, scaleM.i
@@ -889,8 +745,7 @@ local function buildLayout()
 	L.btn        = imgui.ImVec2(i(215), 0)
 	L.popupBtn   = imgui.ImVec2(i(150), 0)
 	L.itemW      = f(215)
-	-- reused every frame the empty chip is drawn; the position depends on the
-	-- live window size, so it is the one thing here that cannot be baked
+	-- the position depends on the live window size: reused, not baked
 	L.emptyPos   = L.emptyPos or imgui.ImVec2(0, 0)
 end
 if menuAvailable then
@@ -946,9 +801,8 @@ local function drawAccman()
 				push = false
 			end
 			imgui.NextColumn()
-			-- igText is printf and these are account data, so they go in as an
-			-- ARGUMENT: a nickname or a server address containing a '%' is
-			-- otherwise read as a format specifier.
+			-- account data goes in as an argument: igText is printf, and a '%' in a
+			-- nickname or address would be read as a format specifier
 			imgui.Text("%s", tostring(v[2]))
 			imgui.NextColumn()
 			imgui.Text("%s", tostring(v[3]))
@@ -987,8 +841,7 @@ local function drawAccman()
 			imgui.NextColumn()
 			imgui.Text("%s", tostring(v.ip))
 			imgui.NextColumn()
-			-- the captured dialog entry: a password, or whatever the player typed.
-			-- The single most likely string in this window to carry a '%'.
+			-- the captured answer: the likeliest string here to carry a '%'
 			imgui.Text("%s", tostring(u8(v.text:len() > 20 and string.sub(hidePass(v.text), 1, 20) .. " .." or hidePass(v.text))))
 			imgui.NextColumn()
 			imgui.Text("%s", tostring(v.time))
@@ -1134,15 +987,12 @@ local function drawAccman()
 			end
 		elseif pageId == 1 then
 			local data = dialogResponses[selectAcc]
-			-- "\the database" was a \t escape that had swallowed the capital T of
-			-- "The": the line rendered as a tab followed by "he database".
 			local text = u8("You are going to save the password for your account " .. data.nick .. " on the server " .. data.ip .. ".\n\nBy selecting save you agree to the unencrypted storage of your personal data.\n\nThe database is stored strictly on your PC, but is not protected from interference of other plug-ins/scripts/programs.\n\nYou confirm save?")
 			-- printf, and the text carries a nickname and a server address
 			imgui.TextWrapped("%s", text)
 			if imgui.Button(u8("Save password"), L.btn) then
-				-- Replaces an answer already saved for this dialog (a refused or
-				-- changed password); the old code ignored the Save. Dialog 5
-				-- (change password) is never captured, so it has no branch here.
+				-- replaces an answer already saved for this dialog (a refused or changed
+				-- password); dialog 5 (change password) is never captured
 				local _, how = accountsM.saveAnswer(tAccData, data.nick, data.ip, data.id, data.text, os.date("%d.%m.%Y %H:%M:%S"))
 				log.info('saved the answer to dialog %d for %s @ %s (%s)', data.id, tostring(data.nick), tostring(data.ip), how)
 				selectAcc = -1
@@ -1157,18 +1007,8 @@ local function drawAccman()
 	end
 end
 
---[[
-    The window, on akacross.window.
-
-    What this replaces, inline in the old subscription: a per-frame recompute of
-    the screen centre, SetNextWindowPos, SetNextWindowSize, a Begin/End pair
-    with no guard around the body, and (below) a hand-rolled Escape handler that
-    reimplemented the swallow-the-press/close-on-the-release rule the registry
-    already arbitrates across every script using it.
-]]
--- Centred at load, which is what SetNextWindowPos(centre, FirstUseEver) did.
--- The registry drags this vector from here; nothing persists it, so the
--- window re-centres each session exactly as it used to.
+-- The window, on akacross.window. Centred at load; nothing persists the
+-- position, so it re-centres each session.
 local windowPos
 do
 	local sw, sh = getScreenResolution()
@@ -1176,11 +1016,9 @@ do
 end
 
 if menuAvailable then
-	-- The UI half every mod shares (akacross.app): the boot and re-bake order, the
-	-- registry with the shared title bar, the frame (toasts, windows, modals) and
-	-- its cursor/layer wiring. The manager is meant for the login screen, so the
-	-- two guards that assume an in-game player (`spawned`, `playing`) are relaxed;
-	-- the rest stay on.
+	-- akacross.app: boot and re-bake order, the registry with the shared title
+	-- bar, the frame and its cursor/layer wiring. The manager is for the login
+	-- screen, so the `spawned` and `playing` guards are relaxed.
 	app = appM.new{
 		imgui = imgui, scale = scaleM, style = styleM, window = windowM, cursor = cursorM,
 		notification = notification, fontAtlas = fontAtlasM,
@@ -1197,8 +1035,7 @@ if menuAvailable then
 		pos = windowPos,
 		pivot = imgui.ImVec2(0.5, 0.5),
 		size = imgui.ImVec2(WINDOW_W, WINDOW_H),
-		-- MenuBar is gone with the menu bar itself; NoTitleBar is what adopts
-		-- the registry's drawn strip
+		-- NoTitleBar adopts the registry's drawn strip
 		flags = imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse
 			+ imgui.WindowFlags.NoSavedSettings + imgui.WindowFlags.NoTitleBar,
 		borderSize = new.float(1),
@@ -1212,8 +1049,7 @@ if menuAvailable then
 			size.y = scaleM.i(WINDOW_H)
 			scaleM.clampToScreen(size, 0.92)
 		end,
-		-- Guarded: this body touches the account base and a password buffer, and
-		-- an error mid-draw must not skip the End the registry pairs for us.
+		-- guarded: an error mid-draw must not skip the End the registry pairs
 		draw = function()
 			local ok, err = pcall(drawAccman)
 			if not ok then logLine('error', 'accman draw error: ' .. tostring(err)) end
@@ -1238,12 +1074,9 @@ function isTableEmpty(t)
     return type(t) == "table" and next(t) == nil
 end
 
---[[
-    Staged: written to <path>.new, then swapped in with the old file kept as
-    <path>.bak - a crash or a full disk mid-write used to truncate
-    account.base itself. The rename falls back to a byte copy (Wine/Windows
-    refuse a rename while a handle is open).
-]]
+-- Staged: written to <path>.new, then swapped in with the old file kept as
+-- <path>.bak, so a crash or full disk can't truncate account.base. The rename
+-- falls back to a byte copy (Wine/Windows refuse a rename while a handle is open).
 function saveJson(data, path)
     if not data or not path or isTableEmpty(data) then
 		return false

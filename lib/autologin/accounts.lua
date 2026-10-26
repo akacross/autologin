@@ -3,14 +3,14 @@
     autologin.accounts - the account base and its rules, with no game and no
     DLL in them (TEST-2: lib/autologin/test/autologin_test.lua).
 
-    The base is the table autologin has always written: one entry per account,
+    One entry per account:
         {nick, 'ip:port', lastSeen, secondsPlayed, {{id = dialogId, text = password}, ...}}
-    Passwords are encrypted on disk as "AES1:<b64 iv>:<b64 ct>" and plain in
-    memory. The crypto (crypto_lua, a Windows DLL) is passed in, so the format
-    and the flow run under plain luajit with a stand-in.
+    Passwords are "AES1:<b64 iv>:<b64 ct>" on disk and plain in memory. The
+    crypto (crypto_lua, a Windows DLL) is passed in, so this runs under plain
+    luajit with a stand-in.
 ]]
 
-local M = { _VERSION = '0.1.1' }  -- 0.1.1: saveAnswer replaces a saved answer; nextAnswer/answerSent
+local M = { _VERSION = '0.1.2' }
 
 local bit = require('bit')
 
@@ -35,10 +35,9 @@ end
 --[[
     encField(crypto, key, plain) / decField(crypto, key, stored)
 
-    crypto nil (not ready) passes the text through, so a login never breaks
-    on a missing DLL. A stored value that is not AES1 (a plaintext or legacy
-    base) is returned as it is, and so is one that fails to decrypt - which
-    isCiphertext() then catches before anything is sent.
+    crypto nil (not ready) passes the text through, so a login never breaks on
+    a missing DLL. A stored value that isn't AES1, or fails to decrypt, is
+    returned as is; isCiphertext() catches the latter before anything is sent.
 ]]
 function M.encField(crypto, key, plain)
     if not crypto or type(plain) ~= 'string' then return plain end
@@ -102,10 +101,9 @@ function M.findDialog(acc, dialogId)
 end
 
 --[[
-    Store a captured answer (the Save tab): replace the account's answer for
-    that dialog, add one, or add the account. Replacing is what makes a wrong
-    or changed password fixable - the old code kept the first answer saved for
-    a dialog and ignored every later Save of it.
+    Stores a captured answer (the Save tab): replaces the account's answer for
+    that dialog, adds one, or adds the account, so a wrong or changed password
+    is fixable.
     -> account index, 'replaced' | 'added' | 'new'
 ]]
 function M.saveAnswer(data, nick, address, dialogId, text, stamp)
@@ -126,16 +124,13 @@ function M.saveAnswer(data, nick, address, dialogId, text, stamp)
 end
 
 --[[
-    One connection's login answers, so a second show of a dialog is told apart
-    from the first. `session` is a table per connection (a new one on join):
-        'answer'   first show - answer it
-        'pending'  shown again before that answer went out (a duplicate show):
-                   the answer already on its way covers it
-        'refused'  shown again after the answer was sent: the server turned the
-                   saved answer down, so this one is left to the player - and
-                   stays theirs for the rest of the connection. Answering it
-                   again would hide the dialog and resend the same refused
-                   password until the server kicks.
+    One connection's login answers, telling a second show of a dialog from the
+    first. `session` is a table per connection:
+        'answer'   first show: answer it
+        'pending'  shown again before the answer went out: it covers this one
+        'refused'  shown again after the answer was sent: the server refused it,
+                   so the dialog is the player's for the rest of the connection
+                   (answering again would resend it until the server kicks)
     answerSent(session, id) records that the answer went out.
 ]]
 function M.nextAnswer(session, dialogId)
@@ -150,13 +145,8 @@ function M.answerSent(session, dialogId)
     session[dialogId] = 'sent'
 end
 
---[[
-    Is this a dialog autologin answers? An input (style 1) or password
-    (style 3) box - and never dialog 5, the change-password dialog, whatever
-    its style. (The old test, `style == 1 or style == 3 and id ~= 5`, read as
-    `style == 1 or (style == 3 and id ~= 5)`: a style-1 dialog 5 was answered
-    with the login password.)
-]]
+-- Is this a dialog autologin answers? An input (style 1) or password (style 3)
+-- box, and never dialog 5 (change password) whatever its style.
 M.CHANGE_PASSWORD_DIALOG = 5
 function M.isLoginDialog(style, dialogId)
     return (style == 1 or style == 3) and dialogId ~= M.CHANGE_PASSWORD_DIALOG

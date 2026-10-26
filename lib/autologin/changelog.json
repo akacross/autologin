@@ -1,0 +1,48 @@
+{
+    "entries": [
+        {
+            "version": "0.3.7",
+            "changes": [
+                "The akacross libraries it shares with the other akacross mods now update on their own, as Shared runtime in Interface > Updates: a fix to them no longer waits for a new version of this mod."
+            ]
+        },
+        {
+            "version": "0.3.6",
+            "changes": [
+                "Hides under open.mp's in-game server browser (F9) again with open.mp launcher 1.7, whose updated client it did not recognise."
+            ]
+        },
+        {
+            "version": "0.3.5",
+            "changes": [
+                "Hidden while open.mp's in-game server browser (F9) is open, so nothing draws over it; it comes back when the browser closes."
+            ]
+        },
+        {
+            "version": "0.3.4",
+            "changes": [
+                "Logs in on open.mp servers: the password is sent the way the game sends it, which open.mp requires; it used to be ignored there and the login dialog never closed.",
+                "Saving a password on the Save tab replaces the one already saved for that dialog; it used to keep the old one and ignore the save.",
+                "A saved password the server refuses is no longer sent again and again behind a hidden dialog: the dialog stays up for you to type, and Save then replaces it.",
+                "logs/akacross.log says why each login dialog was or was not answered (name, server, dialog id).",
+                "/accman version shows this list."
+            ]
+        },
+        {
+            "version": "0.3.3",
+            "changes": [
+                "Never types your password into the change-password dialog (dialog 5): an input-box version of it used to be answered.",
+                "A missing or damaged file is repaired from this version's own copy, never a newer one.",
+                "The account file is written safely: the old copy is kept until the new one is complete.",
+                "The account manager opens centred.",
+                "An Interface tab with the UI scale every akacross mod shares.",
+                "A Menu key you can bind to open this window (unbound by default).",
+                "Updates are offered, never installed on their own: Interface tab > Updates shows what an update would download, and /accman update installs it. Checking at startup is off by default.",
+                "Menus and on-screen panels redraw only when something changes or you use them, which leaves more frames for the game; /perf shows what every akacross mod costs per frame.",
+                "A key you have just bound no longer fires on the same press that bound it.",
+                "Closing the game no longer releases graphics objects into a device that is shutting down (a crash on exit).",
+                "/accman version shows this list."
+            ]
+        }
+    ]
+}
