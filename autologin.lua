@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.7")
+script_version("0.3.8")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/autologin")
 
@@ -686,7 +686,7 @@ end
 -- Escape closes the focused window, arbitrated across scripts by akacross.window.
 function onWindowMessage(msg, wparam, lparam)
 	-- an armed rebind takes the key first (Escape cancels the rebind)
-	if bindSet:message(msg, wparam) then return end
+	if bindSet:message(msg, wparam, lparam) then return end
 	if menuAvailable then windowM.escapeKey(msg, wparam, lparam) end
 end
 
@@ -1063,7 +1063,8 @@ if menuAvailable then
 		condition = function() return window[0] end,
 		cursor = true,
 		input  = true,
-		lock   = false
+		lock   = false,
+		quiet  = true   -- the Autologin window's open flag, which windows:idle() reads
 	})
 else
 	logLine('warn', 'lib/akacross is incomplete - the account manager is '
