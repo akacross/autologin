@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.9")
+script_version("0.3.10")
 script_authors("akacross")
-script_url("https://gitlab.com/akacross/autologin")
+script_url("https://github.com/akacross/autologin")
 
 -- Profiler first (akacross.perf): it has to see every wait() and event handler
 -- this script registers. Inert until /perf turns it on for every mod at once.
@@ -14,7 +14,7 @@ local scriptName    = thisScriptRef.name
 local scriptVersion = thisScriptRef.version
 local shortName     = "al"
 local MOD_ID        = 'autologin'
-local REPO_URL      = 'https://gitlab.com/akacross/autologin'
+local REPO_URL      = 'https://updates.akacross.com/akacross/autologin'
 local RELEASE_REF   = 'v' .. scriptVersion
 
 -- Exit gate: set in onScriptTerminate so the OnFrame draw callback stops before
