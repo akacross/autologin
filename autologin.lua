@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.8")
+script_version("0.3.9")
 script_authors("akacross")
 script_url("https://gitlab.com/akacross/autologin")
 
@@ -890,9 +890,9 @@ local function drawAccman()
 		L.emptyPos.x, L.emptyPos.y = size.x / 2 - L.emptyDx, size.y / 2 + L.emptyDy
 		imgui.SetCursorPos(L.emptyPos)
 		imgui.PushStyleColor(imgui.Col.ChildBg, CHIP_BG)
-		imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, L.emptyPad)
-		imgui.PushStyleVarFloat(imgui.StyleVar.ChildRounding, L.emptyRound)
-		imgui.BeginChild("##bgEmpty", L.emptySize, false, imgui.WindowFlags.AlwaysUseWindowPadding)
+		imgui.PushStyleVar(imgui.StyleVar.WindowPadding, L.emptyPad)
+		imgui.PushStyleVar(imgui.StyleVar.ChildRounding, L.emptyRound)
+		imgui.BeginChild("##bgEmpty", L.emptySize, imgui.ChildFlags.AlwaysUseWindowPadding)
 		imgui.Text(u8'  List is empty ...')
 		imgui.EndChild()
 		imgui.PopStyleVar(2)
@@ -901,7 +901,7 @@ local function drawAccman()
 	if selectAcc > -1 then
 		imgui.SetCursorPos(L.detailPos)
 		imgui.PushStyleColor(imgui.Col.ChildBg, PANEL_BG)
-		imgui.BeginChild("##bgTwo", L.detailSize, false, imgui.WindowFlags.AlwaysUseWindowPadding)
+		imgui.BeginChild("##bgTwo", L.detailSize, imgui.ChildFlags.AlwaysUseWindowPadding)
 		if pageId == 0 then
 			local data = tAccData[selectAcc]
 			imgui.Text("%s", u8(data[1]))
