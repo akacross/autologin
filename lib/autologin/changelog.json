@@ -1,6 +1,13 @@
 {
     "entries": [
         {
+            "version": "0.3.11",
+            "changes": [
+                "The account manager builds less garbage each frame while it is open.",
+                "Built on shared runtime 1.4.3."
+            ]
+        },
+        {
             "version": "0.3.10",
             "changes": [
                 "Updates and repairs now come from updates.akacross.com, with GitHub as the fallback when it is down; GitLab is no longer used. Built on shared runtime 1.4.0."

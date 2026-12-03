@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.10")
+script_version("0.3.11")
 script_authors("akacross")
 script_url("https://github.com/akacross/autologin")
 
@@ -201,6 +201,11 @@ local menuAvailable = (scaleM and styleM and windowM and cursorM and notificatio
 
 encoding.default = 'CP1251'
 local u8 = encoding.UTF8
+-- The account manager converts its fixed labels every frame while open.
+local u8m do
+	local ok, memo = pcall(require, 'akacross.u8memo')
+	u8m = ok and type(memo) == 'table' and memo.wrap(u8) or u8
+end
 
 local workingDir = getWorkingDirectory()
 
@@ -853,12 +858,12 @@ local function drawAccman()
 		imgui.SetColumnWidth(-1, L.setCols[1]); imgui.Text(u8"Parameter"); imgui.NextColumn()
 		imgui.SetColumnWidth(-1, L.setCols[2]); imgui.Text(u8"Status"); imgui.NextColumn()
 
-		if imgui.Selectable(tostring(u8("Hide passwords")), false, imgui.SelectableFlags.SpanAllColumns) then
+		if imgui.Selectable(tostring(u8m("Hide passwords")), false, imgui.SelectableFlags.SpanAllColumns) then
 			tSetData.hidepass = not tSetData.hidepass
 			cfg:touch()
 		end
 		imgui.NextColumn()
-		imgui.Text(u8(tSetData.hidepass and "On" or "Off")); imgui.NextColumn()
+		imgui.Text(u8m(tSetData.hidepass and "On" or "Off")); imgui.NextColumn()
 
 		imgui.Text(u8"Login Delay"); imgui.NextColumn()
 		imgui.PushItemWidth(-1)
@@ -906,14 +911,14 @@ local function drawAccman()
 			local data = tAccData[selectAcc]
 			imgui.Text("%s", u8(data[1]))
 			imgui.Separator()
-			imgui.Text("%s", u8("Server: " .. data[2]))
-			imgui.Text("%s", u8("Activity: " .. data[3]))
-			imgui.Text("%s", u8("Total online: " .. math.floor(data[4] / 3600) .. " h."))
+			imgui.Text("%s", u8m("Server: " .. data[2]))
+			imgui.Text("%s", u8m("Activity: " .. data[3]))
+			imgui.Text("%s", u8m("Total online: " .. math.floor(data[4] / 3600) .. " h."))
 			imgui.PushStyleColor(imgui.Col.ChildBg, NO_BG)
 			imgui.Columns(2, nil, false)
 			imgui.Separator()
-			imgui.SetColumnWidth(-1, L.detailCols[1]); imgui.Text(u8("Dialogue:")); imgui.NextColumn()
-			imgui.SetColumnWidth(-1, L.detailCols[2]); imgui.Text(u8("Password:")); imgui.NextColumn()
+			imgui.SetColumnWidth(-1, L.detailCols[1]); imgui.Text(u8m("Dialogue:")); imgui.NextColumn()
+			imgui.SetColumnWidth(-1, L.detailCols[2]); imgui.Text(u8m("Password:")); imgui.NextColumn()
 			imgui.Columns(1)
 			imgui.Columns(2, nil, false)
 			imgui.SetColumnWidth(-1, L.detailCols[1]); imgui.NextColumn()
@@ -924,7 +929,7 @@ local function drawAccman()
 					if type(v) == "table" and v.id and v.text then
 						imgui.Selectable(tostring(v.id), false, imgui.SelectableFlags.SpanAllColumns)
 						if imgui.BeginPopupContextItem() then
-							if imgui.Button(u8("Copy password"), L.popupBtn) then
+							if imgui.Button(u8m("Copy password"), L.popupBtn) then
 								if type(v.text) == 'string' and v.text:find('^AES1:') then
 									sampAddChatMessage('[autologin] That password could not be decrypted; nothing copied.', 0xFF4747)
 								else
@@ -932,7 +937,7 @@ local function drawAccman()
 								end
 								imgui.CloseCurrentPopup()
 							end
-							if imgui.Button(u8("To remove the password"), L.popupBtn) then
+							if imgui.Button(u8m("To remove the password"), L.popupBtn) then
 								table.remove(tAccData[selectAcc][5], k)
 								imgui.CloseCurrentPopup()
 								saveBase(tAccData, accountsFile)
@@ -954,43 +959,43 @@ local function drawAccman()
 				imgui.InputText("##server", editData.server, sizeof(editData.server))
 				imgui.PopItemWidth()
 
-				if imgui.Button(u8("Save"), L.btn) then
+				if imgui.Button(u8m("Save"), L.btn) then
 					tAccData[selectAcc][1] = u8(str(editData.nick))
 					tAccData[selectAcc][2] = u8(str(editData.server))
 					editAcc = false
 					saveBase(tAccData, accountsFile)
 				end
-				if imgui.Button(u8("Cancel"), L.btn) then
+				if imgui.Button(u8m("Cancel"), L.btn) then
 					editAcc = false
 				end
 				imgui.Separator()
 			end
-			if imgui.Button(u8("Connect"), L.btn) then
+			if imgui.Button(u8m("Connect"), L.btn) then
 				updateAcc()
 				local ip, port = string.match(data[2], "(.+)%:(%d+)")
 				sampConnectToServer(ip, tonumber(port))
 				sampSetLocalPlayerName(data[1])
 				currNick = data[1]
 			end
-			if imgui.Button(u8("Change data"), L.btn) then
+			if imgui.Button(u8m("Change data"), L.btn) then
 				editAcc = not editAcc
 				setBuffer(editData.nick, editAcc and data[1] or "")
 				setBuffer(editData.server, editAcc and data[2] or "")
 			end
-			if imgui.Button(u8("Delete all data"), L.btn) then
+			if imgui.Button(u8m("Delete all data"), L.btn) then
 				table.remove(tAccData, selectAcc)
 				selectAcc = -1
 				saveBase(tAccData, accountsFile)
 			end
-			if imgui.Button(u8("Exit"), L.btn) then 
+			if imgui.Button(u8m("Exit"), L.btn) then 
 				selectAcc = -1 
 			end
 		elseif pageId == 1 then
 			local data = dialogResponses[selectAcc]
-			local text = u8("You are going to save the password for your account " .. data.nick .. " on the server " .. data.ip .. ".\n\nBy selecting save you agree to the unencrypted storage of your personal data.\n\nThe database is stored strictly on your PC, but is not protected from interference of other plug-ins/scripts/programs.\n\nYou confirm save?")
+			local text = u8m("You are going to save the password for your account " .. data.nick .. " on the server " .. data.ip .. ".\n\nBy selecting save you agree to the unencrypted storage of your personal data.\n\nThe database is stored strictly on your PC, but is not protected from interference of other plug-ins/scripts/programs.\n\nYou confirm save?")
 			-- printf, and the text carries a nickname and a server address
 			imgui.TextWrapped("%s", text)
-			if imgui.Button(u8("Save password"), L.btn) then
+			if imgui.Button(u8m("Save password"), L.btn) then
 				-- replaces an answer already saved for this dialog (a refused or changed
 				-- password); dialog 5 (change password) is never captured
 				local _, how = accountsM.saveAnswer(tAccData, data.nick, data.ip, data.id, data.text, os.date("%d.%m.%Y %H:%M:%S"))
@@ -998,7 +1003,7 @@ local function drawAccman()
 				selectAcc = -1
 				saveBase(tAccData, accountsFile)
 			end
-			if imgui.Button(u8("Exit##2"), L.btn) then 
+			if imgui.Button(u8m("Exit##2"), L.btn) then 
 				selectAcc = -1 
 			end
 		end
