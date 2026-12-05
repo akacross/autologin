@@ -9,12 +9,8 @@ so one leaked file is not enough to read the other.
 Drop the archive's contents into your `moonloader` folder, keeping the tree.
 Requires GTA San Andreas 1.0 US, SA-MP 0.3.7 and MoonLoader 0.26 or newer.
 
-The SA-MP API layer is resolved in two ways, checked in order:
-
-1. If **SAMPFUNCS.asi** (plus CLEO.asi) is already installed, its SA-MP Lua API
-   is used and the bundled RakLua/SF.lua trio is skipped entirely.
-2. Otherwise **RakLua + SF.lua** are loaded, which provide the same API without
-   requiring SAMPFUNCS. Both are bundled.
+It also needs the SA-MP Lua API: **SAMPFUNCS.asi + CLEO.asi**, or **moonsamp**
+(`moonsamp.asi`). Without one the script logs that and stops.
 
 ## Setup - do this first
 
