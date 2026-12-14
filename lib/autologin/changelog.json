@@ -1,6 +1,13 @@
 {
     "entries": [
         {
+            "version": "0.3.12",
+            "changes": [
+                "Checking for updates, the beta channel and the shared runtime have an Updates tab of their own, apart from the interface settings. It also says when the mod runs on an older copy of the shared runtime until it updates.",
+                "Built on shared runtime 1.4.4."
+            ]
+        },
+        {
             "version": "0.3.11",
             "changes": [
                 "The account manager builds less garbage each frame while it is open.",

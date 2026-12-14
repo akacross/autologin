@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.11")
+script_version("0.3.12")
 script_authors("akacross")
 script_url("https://github.com/akacross/autologin")
 
@@ -704,6 +704,7 @@ local PAGES = {
 	{id = 1, label = 'Save'},
 	{id = 2, label = 'Settings'},
 	{id = 3, label = 'Interface'},
+	{id = 4, label = 'Updates'},
 }
 
 -- The Interface tab every mod carries (akacross.interface): the menu scale
@@ -888,7 +889,8 @@ local function drawAccman()
 	elseif pageId == 3 then
 		INTERFACE_OPTS.uiScale = tSetData.uiScale
 		interfaceM.render(INTERFACE_OPTS)
-		updateUiM.section(release)
+	elseif pageId == 4 then
+		updateUiM.tab(release)
 	end
 	if count == 0 and pageId < 2 then
 		local size = imgui.GetWindowSize()
