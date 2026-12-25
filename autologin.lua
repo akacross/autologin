@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 script_name("autologin")
 script_description("Remembers your SA-MP login dialogs and answers them; passwords are stored encrypted (AES-256).")
-script_version("0.3.12")
+script_version("0.3.13")
 script_authors("akacross")
 script_url("https://github.com/akacross/autologin")
 
